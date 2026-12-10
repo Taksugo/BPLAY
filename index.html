@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BPLAY</title>
+<link rel="icon" id="favicon" href="data:,">
+<link rel="preconnect" href="https://docs.google.com">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@500;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#f4f5f7; --card:#e3e5ea; --ink:#2b2e35; --accent:#9aa0ab;
+  --cover:clamp(84px,10vw,130px);   /* tamaño de la portada 1:1 */
+}
+*{box-sizing:border-box;margin:0;min-width:0}
+html,body{background:var(--bg);color:var(--ink)}
+body{font-family:Rubik,system-ui,sans-serif;min-height:100vh;overflow-x:clip;
+  background:radial-gradient(1200px 700px at 50% -10%,#ffffff 0%,transparent 70%),linear-gradient(180deg,#fafbfc,#eceef2)}
+
+/* ---------- Logo arriba a la izquierda ---------- */
+header{position:sticky;top:0;z-index:10;padding:14px max(3vw,16px);
+  background:linear-gradient(#fafbfcf2 40%,transparent)}
+#logo{height:clamp(44px,7vw,72px);width:auto;display:block;object-fit:contain}
+#logo[hidden]{display:none}
+
+/* ---------- Grilla de banners centrada ---------- */
+main{padding:24px 0 40px}
+/* Una sola fila de banners verticales; si no entran, se desliza hacia la derecha */
+#grid{display:flex;gap:calc(var(--cover)/2 + 24px);
+  overflow-x:auto;overflow-y:hidden;scroll-behavior:smooth;
+  scroll-snap-type:x proximity;overscroll-behavior-x:contain;
+  /* espacio para que la portada que sobresale (abajo-izquierda) y el hover se vean enteros */
+  padding:16px max(4vw,16px) calc(var(--cover)/2 + 24px) calc(var(--cover)/2 + max(4vw,16px));
+  scroll-padding-left:calc(var(--cover)/2 + max(4vw,16px));
+  /* Barra minimalista (Firefox) */
+  scrollbar-width:thin;scrollbar-color:#0000002e transparent}
+/* Barra minimalista (Chrome, Opera, Edge) */
+#grid::-webkit-scrollbar{height:6px}
+#grid::-webkit-scrollbar-track{background:transparent;margin-inline:max(4vw,16px)}
+#grid::-webkit-scrollbar-thumb{background:#00000024;border-radius:99px;transition:background .2s}
+#grid:hover::-webkit-scrollbar-thumb{background:#00000045}
+#grid::-webkit-scrollbar-thumb:active{background:var(--accent)}
+
+.game{position:relative;display:block;aspect-ratio:9/16;border-radius:0;box-shadow:0 6px 18px #0000001f;
+  flex:0 0 auto;scroll-snap-align:start;
+  /* alto que entra en pantalla, con ancho entre 260 y 380px */
+  width:clamp(260px,calc((100vh - 260px) * 9 / 16),380px);
+  color:inherit;text-decoration:none;outline:none;
+  transition:transform .25s ease,box-shadow .25s ease}
+.game:hover,.game:focus-visible{transform:translateY(-6px) scale(1.015);
+  box-shadow:0 18px 36px #0000002e,0 0 0 3px #c4c8d0}
+.banner{position:absolute;inset:0;border-radius:inherit;overflow:hidden;background:var(--card)}
+.banner img{width:100%;height:100%;object-fit:cover;display:block}
+
+
+/* Portada 1:1 con su centro en la esquina inferior izquierda del banner */
+.cover{position:absolute;left:0;bottom:0;width:var(--cover);height:var(--cover);
+  transform:translate(-50%,50%);overflow:hidden;z-index:2}
+/* siempre cuadrada 1:1: si la imagen no es cuadrada se recorta al centro */
+.cover img{width:100%;height:100%;aspect-ratio:1/1;object-fit:cover;object-position:center;display:block;
+  filter:drop-shadow(0 6px 14px #00000040)}
+
+/* Nombre abajo a la derecha */
+.name{position:absolute;right:18px;bottom:14px;left:calc(var(--cover)/2 + 18px);
+  text-align:right;font-weight:800;font-size:clamp(17px,1.8vw,24px);line-height:1.1;
+  z-index:1;overflow-wrap:anywhere;transition:color .3s}
+/* Color del nombre según el banner: negro por defecto, blanco si la zona es oscura */
+.name{color:#111;text-shadow:0 1px 8px #ffffff99}
+.name.on-dark{color:#fff;text-shadow:0 2px 10px #00000099}
+
+/* Estados */
+.skeleton .banner{animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.5}}
+#msg{text-align:center;opacity:.75;padding:60px 0;font-size:17px}
+/* Aviso de juego en desarrollo */
+.game.soon{cursor:pointer}
+#toast{position:fixed;left:50%;bottom:32px;z-index:50;max-width:calc(100% - 32px);
+  transform:translate(-50%,20px);opacity:0;pointer-events:none;
+  background:#2b2e35;color:#fff;padding:14px 22px;font-size:16px;font-weight:500;
+  box-shadow:0 12px 30px #00000033;transition:opacity .25s,transform .25s;text-align:center}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header><img id="logo" alt="Logo" hidden></header>
+<main>
+  <div id="grid" aria-live="polite"></div>
+  <p id="msg" hidden></p>
+</main>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+{
+/* ===== Configuración ===== */
+const SHEET_ID = '1eEZMzC8j05biHkaPXClles6z-3RyUrfhiXabJIJh0Ig';
+const CACHE_KEY = 'juegos-cache-v1';
+
+const grid = document.getElementById('grid');
+const msg  = document.getElementById('msg');
+const logo = document.getElementById('logo');
+
+/* Lee una hoja con JSONP (endpoint gviz de Google).
+   Se carga como <script>, así que no tiene problemas de CORS
+   y funciona tanto abriendo el archivo local como en un hosting. */
+let jsonpN = 0;
+function fetchSheet(name){
+  return new Promise((resolve,reject)=>{
+    const cb = '__gs' + (jsonpN++) + '_' + Date.now();
+    const s = document.createElement('script');
+    const timer = setTimeout(()=>done(new Error('Tiempo agotado: '+name)), 15000);
+    function done(err,data){
+      clearTimeout(timer); delete window[cb]; s.remove();
+      err ? reject(err) : resolve(data);
+    }
+    window[cb] = res => {
+      if(res.status==='error') return done(new Error(name+': '+(res.errors?.[0]?.detailed_message||res.errors?.[0]?.message||'error')));
+      const t = res.table;
+      const head = t.cols.map(c=>(c.label||c.id||'').trim().toLowerCase());
+      const rows = t.rows.map(r=>Object.fromEntries(head.map((h,i)=>{
+        const c = r.c?.[i];
+        const v = c==null ? '' : (c.v!=null ? c.v : (c.f||''));
+        return [h, String(v).trim()];
+      }))).filter(o=>Object.values(o).some(Boolean));
+      done(null, rows);
+    };
+    s.onerror = ()=>done(new Error('No se pudo conectar con Google Sheets'));
+    s.src = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?headers=1`
+          + `&sheet=${encodeURIComponent(name)}&tqx=out:json;responseHandler:${cb}&t=${Date.now()}`;
+    document.head.appendChild(s);
+  });
+}
+
+/* Convierte links de Google Drive en imágenes directas */
+function img(url){
+  if(!url) return '';
+  const m = url.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?(?:export=\w+&)?id=)([\w-]+)/);
+  return m ? `https://lh3.googleusercontent.com/d/${m[1]}` : url;
+}
+/* Solo permite enlaces http/https */
+function safeLink(url){
+  try{ const u=new URL(url, location.href); return /^https?:$/.test(u.protocol)?u.href:'#' }catch{ return '#' }
+}
+const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function render({config, juegos}){
+  // Logo
+  const cfg = Object.fromEntries(config.map(r=>[r.clave, r.valor]));
+  if(cfg.logo_url){ logo.src = img(cfg.logo_url); logo.hidden = false }
+  if(cfg.favicon_url) document.getElementById('favicon').href = img(cfg.favicon_url);
+
+  // Juegos ordenados por id
+  const list = juegos.filter(j=>j.nombre||j.banner)
+    .sort((a,b)=>(parseFloat(a.id)||0)-(parseFloat(b.id)||0));
+
+  if(!list.length){ grid.innerHTML=''; msg.textContent='Todavía no hay juegos.'; msg.hidden=false; return }
+  msg.hidden = true;
+
+  grid.innerHTML = list.map((j,i)=>{
+    const lazy = i>3 ? 'loading="lazy"' : 'fetchpriority="high"';
+    const link = j.enlace ? safeLink(j.enlace) : '#';
+    const soon = link==='#';
+    return `<a class="game${soon?' soon':''}" href="${esc(link)}" ${soon?'data-soon="1"':'target="_blank" rel="noopener"'} aria-label="${esc(j.nombre)}${soon?' (en desarrollo)':''}">
+      <div class="banner">${j.banner?`<img src="${esc(img(j.banner))}" alt="" ${lazy} decoding="async">`:''}</div>
+      ${j.logo?`<div class="cover"><img src="${esc(img(j.logo))}" alt="" ${lazy} decoding="async"></div>`:''}
+      <span class="name${j.banner?' on-dark':''}" data-bg="${j.banner?esc(img(j.banner)):''}">${esc(j.nombre)}</span>
+    </a>`;
+  }).join('');
+  grid.querySelectorAll('.name[data-bg]').forEach(n=>{ if(n.dataset.bg) tintName(n) });
+}
+
+/* Mide el brillo de la zona del banner donde está el nombre (abajo a la derecha)
+   y elige texto blanco (zona oscura) o negro (zona clara). */
+const lumCache = new Map();
+function zoneLum(src){
+  if(lumCache.has(src)) return lumCache.get(src);
+  const p = new Promise(res=>{
+    const im = new Image();
+    im.crossOrigin = 'anonymous';             // necesario para leer los píxeles
+    im.onload = ()=>{
+      try{
+        const W=90, H=160, c=document.createElement('canvas'); c.width=W; c.height=H;
+        const x=c.getContext('2d',{willReadFrequently:true});
+        // mismo recorte que object-fit:cover en un banner 9:16
+        const sc=Math.max(W/im.naturalWidth,H/im.naturalHeight);
+        const w=im.naturalWidth*sc, h=im.naturalHeight*sc;
+        x.drawImage(im,(W-w)/2,(H-h)/2,w,h);
+        const d=x.getImageData(Math.round(W*.3),Math.round(H*.78),Math.round(W*.7),Math.round(H*.22)).data;
+        let sum=0,n=0;
+        for(let i=0;i<d.length;i+=4){ if(d[i+3]<20) continue;
+          sum += (0.2126*d[i] + 0.7152*d[i+1] + 0.0722*d[i+2]) / 255; n++ }
+        res(n ? sum/n : null);
+      }catch{ res(null) }                     // el servidor no permite leer la imagen
+    };
+    im.onerror = ()=>res(null);
+    im.src = src;
+  });
+  lumCache.set(src,p); return p;
+}
+async function tintName(el){
+  const l = await zoneLum(el.dataset.bg);
+  if(l==null) return;                         // no se pudo medir: queda blanco con sombra
+  el.classList.toggle('on-dark', l < 0.55);
+}
+
+function skeleton(n=4){
+  grid.innerHTML = Array.from({length:n},()=>'<div class="game skeleton"><div class="banner"></div></div>').join('');
+}
+
+async function load(){
+  // 1) Mostrar al instante lo que haya en caché
+  let cached=null;
+  try{ cached = JSON.parse(localStorage.getItem(CACHE_KEY)) }catch{}
+  if(cached) render(cached); else skeleton();
+
+  // 2) Pedir ambas hojas en paralelo y actualizar
+  try{
+    const [config, juegos] = await Promise.all([fetchSheet('Config'), fetchSheet('Juegos')]);
+    const data = { config, juegos };
+    const str = JSON.stringify(data);
+    if(!cached || str !== JSON.stringify(cached)){
+      render(data);
+      try{ localStorage.setItem(CACHE_KEY, str) }catch{}
+    }
+  }catch(e){
+    console.error('Error cargando Google Sheets', e);
+    if(!cached){ grid.innerHTML=''; msg.textContent='No se pudieron cargar los juegos ('+(e.message||e)+').'; msg.hidden=false }
+  }
+}
+
+/* La rueda del mouse desliza la fila hacia los costados, suave */
+let target = null, raf = null;
+grid.addEventListener('wheel', e=>{
+  if(grid.scrollWidth <= grid.clientWidth) return;           // no hay nada que deslizar
+  if(Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;        // touchpad horizontal: dejar nativo
+  const max = grid.scrollWidth - grid.clientWidth;
+  const base = target ?? grid.scrollLeft;
+  const next = Math.max(0, Math.min(max, base + e.deltaY * (e.deltaMode===1 ? 40 : 1.2)));
+  if((next===0 && grid.scrollLeft<=0) || (next===max && grid.scrollLeft>=max-1)) { target=null; return } // en el borde: deja bajar la página
+  e.preventDefault();
+  target = next;
+  grid.style.scrollSnapType = 'none'; grid.style.scrollBehavior = 'auto';
+  if(!raf) raf = requestAnimationFrame(function step(){
+    const d = target - grid.scrollLeft;
+    if(Math.abs(d) < 1){ grid.scrollLeft = target; target = null; raf = null;
+      grid.style.scrollSnapType = ''; grid.style.scrollBehavior = ''; return }
+    grid.scrollLeft += d * 0.18;
+    raf = requestAnimationFrame(step);
+  });
+}, {passive:false});
+
+/* Click en un juego sin enlace: avisar que está en desarrollo */
+const toast = document.getElementById('toast');
+let toastT;
+grid.addEventListener('click', e=>{
+  const g = e.target.closest('.game[data-soon]');
+  if(!g) return;
+  e.preventDefault();
+  const name = g.querySelector('.name')?.textContent || 'Este juego';
+  toast.textContent = `🚧 ${name} está en desarrollo, todavía no está listo.`;
+  toast.classList.add('show');
+  clearTimeout(toastT);
+  toastT = setTimeout(()=>toast.classList.remove('show'), 2800);
+});
+
+load();
+}
+</script>
+</body>
+</html>

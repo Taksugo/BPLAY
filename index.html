@@ -117,6 +117,18 @@ dialog::backdrop{background:#0008;backdrop-filter:blur(6px)}dialog[open]{animati
 .nav{width:42px;height:42px;font-size:24px;background:#ffffffb8;box-shadow:0 4px 14px #0001}
 #bar{width:auto;height:auto;background:none;display:flex;justify-content:center;gap:8px;border-radius:0}
 #bar i{width:7px;height:7px;margin:0;border-radius:9px;background:#2b2e35;opacity:.25;cursor:pointer;transition:width .35s ease,opacity .35s}#bar i.on{width:22px;opacity:.8}
+/* logo centrado arriba, en el mismo eje que la portada principal */
+:root{--logo:clamp(48px,10vh,88px)}
+header{position:relative;display:flex;justify-content:center;align-items:center;min-height:calc(var(--logo) + 28px);padding:18px 16px 10px;background:none}
+#logo{height:var(--logo);max-width:min(70vw,340px);margin:0 auto}
+main{padding:0 0 24px}
+#grid{--w:max(180px,min(360px,calc(100vw - var(--cover) - 24px),calc((100vh - var(--logo) - var(--cover) / 2 - 130px) * 9 / 16)));cursor:grab;user-select:none;-webkit-user-select:none}
+#grid.drag,#grid.drag .game{cursor:grabbing}
+/* el movimiento lo maneja el script cuadro a cuadro */
+#grid .game{transition:box-shadow .3s ease;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none}
+#grid img{-webkit-user-drag:none}
+#grid .game .banner::after{opacity:var(--velo,.42);transition:none}
+#grid .game:not(.main) .name,#grid .game .name,#grid .game:not(.main) .cover,#grid .game .cover{opacity:var(--txt,0);transition:none}
 </style>
 </head>
 <body>
@@ -276,29 +288,61 @@ function fondo(card){
   actual = src; capas[capa].classList.remove('on'); capa = 1 - capa;
   capas[capa].style.backgroundImage = `url("${src}")`; capas[capa].classList.add('on');
 }
-function sync(){
+let pos = 0, vel = 0, raf = 0, t0 = 0;
+const quieto = matchMedia('(prefers-reduced-motion: reduce)');
+const paso = () => (grid.firstElementChild?.offsetWidth || 300) * .92;
+// dibuja el carrusel en cualquier posición intermedia (pos puede ser 1.37)
+function pintar(){
+  const p = paso();
+  [...grid.children].forEach((c, i) => {
+    const o = i - pos, d = Math.abs(o);
+    const x = Math.sign(o) * (d <= 1 ? d : 1 + (d - 1) * .72) * p;
+    const s = d <= 1 ? 1 - .24 * d : Math.max(.62, .76 - .14 * (d - 1));
+    c.style.transform = `translate3d(${x}px,0,0) scale(${s})`;
+    c.style.zIndex = 100 - Math.round(d * 10);
+    c.style.opacity = Math.max(0, Math.min(1, 3 - d));
+    c.style.pointerEvents = d > 2.4 ? 'none' : '';
+    c.style.setProperty('--velo', .42 * Math.min(1, d));
+    c.style.setProperty('--txt', Math.max(0, 1 - d * 1.6));
+  });
+}
+// resorte suave sin rebote: conserva la velocidad del dedo al soltar
+function cuadro(t){
+  let dt = Math.min(.05, (t - t0) / 1000); t0 = t;
+  const meta = sel ?? 0;
+  for(; dt > 0; dt -= .004){
+    const h = Math.min(dt, .004);
+    vel += (170 * (meta - pos) - 26 * vel) * h; pos += vel * h;
+  }
+  if(Math.abs(meta - pos) < .001 && Math.abs(vel) < .01){ pos = meta; vel = 0; raf = 0 }
+  else raf = requestAnimationFrame(cuadro);
+  pintar();
+}
+function parar(){ cancelAnimationFrame(raf); raf = 0 }
+function animar(){
+  if(quieto.matches){ parar(); pos = sel ?? 0; vel = 0; return pintar() }
+  if(!raf){ t0 = performance.now(); raf = requestAnimationFrame(cuadro) }
+}
+function marcar(){
   const cards = [...grid.children], n = cards.length, real = !!grid.querySelector('[data-i]');
   prev.hidden = next.hidden = bar.hidden = !real || n < 2;
   if(!n) return;
-  if(real && sel === null) sel = n > 2 ? 1 : 0;
-  const s = Math.min(sel ?? 1, n - 1);
-  cards.forEach((c, i) => {
-    const o = i - s, d = Math.abs(o);
-    c.style.setProperty('--o', Math.sign(o) * (d ? 1 + (d - 1) * .72 : 0));
-    c.style.setProperty('--s', d === 0 ? 1 : d === 1 ? .76 : .62);
-    c.style.zIndex = 10 - d; c.style.opacity = d > 2 ? 0 : 1; c.style.pointerEvents = d > 2 ? 'none' : '';
-    c.tabIndex = d ? -1 : 0; c.classList.toggle('main', !d);
-  });
+  if(real && sel === null) sel = pos = n > 2 ? 1 : 0;
+  const s = Math.max(0, Math.min(sel ?? 1, n - 1));
+  cards.forEach((c, i) => { c.tabIndex = i === s ? 0 : -1; c.classList.toggle('main', i === s) });
   prev.disabled = s <= 0; next.disabled = s >= n - 1;
   if(bar.children.length !== n) bar.replaceChildren(...cards.map((_, i) => { const d = document.createElement('i'); d.onclick = () => ir(i); return d }));
   [...bar.children].forEach((d, i) => d.classList.toggle('on', i === s));
   if(real) fondo(cards[s]);
 }
-function ir(i){ const n = grid.children.length; sel = Math.max(0, Math.min(n - 1, i)); sync(); }
+function sync(){ marcar(); if(sel === null) pos = Math.min(1, grid.children.length - 1); pintar(); animar() }
+function ir(i){ const n = grid.children.length; sel = Math.max(0, Math.min(n - 1, i)); marcar(); animar() }
+addEventListener('resize', pintar);
 prev.onclick = () => ir(sel - 1); next.onclick = () => ir(sel + 1);
 new MutationObserver(sync).observe(grid, {childList:true});
 // tocar uno del costado lo trae al medio; recién el del medio abre la ficha
 grid.addEventListener('click', e => {
+  if(arrastro && e.detail){ arrastro = false; e.preventDefault(); e.stopImmediatePropagation(); return }
   const g = e.target.closest('.game[data-i]'); if(!g) return;
   const i = [...grid.children].indexOf(g);
   if(i !== sel){ e.preventDefault(); e.stopImmediatePropagation(); ir(i); }
@@ -317,9 +361,43 @@ grid.addEventListener('wheel', e => {
   if(Math.abs(d) < 8 || Date.now() - ultimo < 110) return;
   ultimo = Date.now(); ir(sel + paso);
 }, {passive:false});
-let x0 = null;
-grid.addEventListener('touchstart', e => x0 = e.touches[0].clientX, {passive:true});
-grid.addEventListener('touchend', e => { const dx = e.changedTouches[0].clientX - x0; if(Math.abs(dx) > 40) ir(sel + (dx < 0 ? 1 : -1)) }, {passive:true});
+// arrastre: las portadas siguen el dedo (o el mouse) en tiempo real
+let g0 = null, arrastro = false;
+grid.addEventListener('pointerdown', e => {
+  if(e.button || !grid.querySelector('[data-i]')) return;
+  arrastro = false;
+  g0 = {id:e.pointerId, x:e.clientX, pos, i:sel, ux:e.clientX, ut:e.timeStamp, v:0};
+});
+grid.addEventListener('pointermove', e => {
+  if(!g0 || e.pointerId !== g0.id) return;
+  const dx = e.clientX - g0.x;
+  if(!arrastro){
+    if(Math.abs(dx) < 6) return;
+    arrastro = true; parar(); g0.x = e.clientX; g0.pos = pos;
+    grid.setPointerCapture(e.pointerId); grid.classList.add('drag');
+    return;
+  }
+  const max = grid.children.length - 1;
+  let p = g0.pos - dx / paso();
+  if(p < 0) p *= .3; else if(p > max) p = max + (p - max) * .3;   // resistencia en los extremos
+  pos = p;
+  const dt = e.timeStamp - g0.ut;
+  if(dt > 0){ g0.v = -(e.clientX - g0.ux) / paso() / dt * 1000; g0.ux = e.clientX; g0.ut = e.timeStamp }
+  pintar();
+  const s = Math.max(0, Math.min(max, Math.round(pos)));
+  if(s !== sel){ sel = s; marcar() }
+});
+function soltar(e){
+  if(!g0 || e.pointerId !== g0.id) return;
+  const g = g0; g0 = null; grid.classList.remove('drag');
+  if(!arrastro) return animar();
+  vel = e.timeStamp - g.ut > 80 ? 0 : Math.max(-8, Math.min(8, g.v));
+  let meta = Math.round(pos + vel * .18);              // un envión avanza más
+  if(meta === g.i && Math.abs(pos - g.i) > .12) meta += Math.sign(pos - g.i);
+  ir(meta);
+}
+addEventListener('pointerup', soltar); addEventListener('pointercancel', soltar);
+grid.addEventListener('dragstart', e => e.preventDefault());
 
 /* Ficha del juego. Columnas opcionales en la hoja Juegos: descripcion y capturas (links separados por espacio o coma) */
 const ficha = document.getElementById('ficha');

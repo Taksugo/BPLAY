@@ -329,7 +329,25 @@ const gotas = [
 ];
 //              y(alto)  x(ancho)  escalaX  escalaY
 const PASOS = [[ .48, 0, 1.15, .85], [0, .06, .82, 1.22], [-.48, -.04, 1.1, .92]];
-let escena = null, anterior = null, cambio = 0, ultimoDibujo = 0;
+/* Transición: lo que se ve es siempre una mezcla entre los colores de partida y los del banner nuevo */
+const DURA = 1400;                                      // milisegundos que tarda en cambiar de color
+const juegoDeColores = () => ({base:lienzo(24,40), bolas:gotas.map(() => lienzo(64,64))});
+let desdeC = juegoDeColores(), ahoraC = juegoDeColores(), haciaC = null, cambio = 0, mezclado = 1, ultimoDibujo = 0;
+function mezclar(destino, a, b, p){                     // destino = a·(1-p) + b·p
+  const x = destino.getContext('2d');
+  x.clearRect(0,0,destino.width,destino.height);
+  x.globalCompositeOperation = 'lighter';
+  x.globalAlpha = 1 - p; x.drawImage(a,0,0);
+  x.globalAlpha = p; x.drawImage(b,0,0);
+}
+function avanzar(t){
+  if(!haciaC || mezclado === 1) return;
+  const p = quieto.matches ? 1 : Math.max(0, Math.min(1, (t - cambio) / DURA));
+  const suave = p * p * (3 - 2 * p);                    // arranca y frena de a poco
+  mezclar(ahoraC.base, desdeC.base, haciaC.base, suave);
+  ahoraC.bolas.forEach((c, i) => mezclar(c, desdeC.bolas[i], haciaC.bolas[i], suave));
+  mezclado = p;
+}
 
 function armar(im){
   const base = lienzo(24,40), x = base.getContext('2d');
@@ -346,11 +364,10 @@ function armar(im){
   });
   return {base, bolas};
 }
-function dibujarEscena(e, alfa, seg){
-  if(!e || alfa <= 0) return;
+function dibujarEscena(e, seg){
   const W = lava.width, H = lava.height, M = Math.max(W,H);
-  lx.globalAlpha = .3 * alfa; lx.drawImage(e.base,0,0,W,H);
-  lx.globalAlpha = .8 * alfa;
+  lx.globalAlpha = .3; lx.drawImage(e.base,0,0,W,H);
+  lx.globalAlpha = .8;
   gotas.forEach(([px, tam, dur, arranque], i) => {
     let u = ((seg + arranque) / dur) % 2; if(u > 1) u = 2 - u;   // va y vuelve
     const k = u < .5 ? 0 : 1, a = PASOS[k], b = PASOS[k+1];
@@ -361,19 +378,17 @@ function dibujarEscena(e, alfa, seg){
   });
 }
 function pintarLava(t){
-  const mezcla = quieto.matches ? 1 : Math.min(1, (t - cambio) / 500);
+  avanzar(t);
   lx.clearRect(0,0,lava.width,lava.height);
-  if(mezcla < 1) dibujarEscena(anterior, 1 - mezcla, t/1000);
-  dibujarEscena(escena, mezcla, t/1000);
+  dibujarEscena(ahoraC, t/1000);
 }
 function medir(){
   lava.width = Math.ceil(innerWidth/10); lava.height = Math.ceil(innerHeight/10);
-  if(escena) pintarLava(performance.now());
+  if(haciaC) pintarLava(performance.now());
 }
 function latido(t){
   requestAnimationFrame(latido);
-  // mientras se mueve el carrusel el fondo espera, así no compiten
-  if(!escena || quieto.matches || raf || arrastrando || t - ultimoDibujo < 32) return;
+  if(!haciaC || quieto.matches || t - ultimoDibujo < 32) return;
   ultimoDibujo = t; pintarLava(t);
 }
 function fondo(card){
@@ -381,7 +396,11 @@ function fondo(card){
   actual = src;
   const listo = () => {
     if(actual !== src) return;                          // ya se pasó a otro juego
-    anterior = escena; escena = armar(im); cambio = performance.now();
+    [desdeC, ahoraC] = [ahoraC, desdeC];                // se parte del color que se está viendo
+    ahoraC.base.getContext('2d').clearRect(0,0,24,40);
+    mezclar(ahoraC.base, desdeC.base, desdeC.base, 0);
+    ahoraC.bolas.forEach((c, i) => mezclar(c, desdeC.bolas[i], desdeC.bolas[i], 0));
+    haciaC = armar(im); cambio = performance.now(); mezclado = 0;
     if(quieto.matches) pintarLava(cambio);
   };
   im.complete && im.naturalWidth ? listo() : im.addEventListener('load', listo, {once:true});
@@ -431,7 +450,7 @@ function marcar(){
   const n = cartas.length; if(!n || sel === null) return;
   cartas.forEach((c, i) => { c.el.tabIndex = i === sel ? 0 : -1; c.el.classList.toggle('main', i === sel); bar.children[i].classList.toggle('on', i === sel) });
   prev.disabled = sel <= 0; next.disabled = sel >= n - 1;
-  if(!arrastrando && !rodando) fondo(cartas[sel].el);   // el fondo cambia recién al frenar
+  fondo(cartas[sel].el);                                  // los colores siguen al del medio
 }
 function sync(){
   cartas = [...grid.children].map(el => ({el, img:el.querySelector('.banner img'), textos:el.querySelectorAll('.name,.cover')}));

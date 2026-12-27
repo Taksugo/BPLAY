@@ -21,19 +21,8 @@ html,body{background:var(--bg);color:var(--ink)}
 body{font-family:Rubik,system-ui,sans-serif;min-height:100vh;overflow-x:clip;isolation:isolate;
   background:radial-gradient(1200px 700px at 50% -10%,#ffffff 0%,transparent 70%),linear-gradient(180deg,#fafbfc,#eceef2)}
 
-/* Fondo "lámpara de magma": pocas gotas que solo se mueven con transform (lo hace la placa de video) */
-#lava{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;contain:strict}
-#lava canvas{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .5s ease}
-#lava canvas.on{opacity:1}
-#lava > canvas.on{opacity:.3}
-.gota{opacity:.8;position:absolute;width:var(--t);height:var(--t);left:var(--x);top:50%;margin:calc(var(--t)/-2) 0 0 calc(var(--t)/-2);
-  will-change:transform;animation:sube var(--d) ease-in-out var(--r) infinite alternate}
-.gota canvas{filter:saturate(1.4);border-radius:50%;
-  -webkit-mask-image:radial-gradient(closest-side,#000 55%,#000a 75%,transparent);mask-image:radial-gradient(closest-side,#000 55%,#000a 75%,transparent)}
-@keyframes sube{
-  0%{transform:translate3d(0,48vh,0) scale(1.15,.85)}
-  50%{transform:translate3d(6vw,0,0) scale(.82,1.22)}
-  100%{transform:translate3d(-4vw,-48vh,0) scale(1.1,.92)}}
+/* Fondo "lámpara de magma": un solo lienzo chiquito estirado a toda la pantalla (el estirado ya lo difumina) */
+#lava{position:fixed;left:0;top:0;width:100%;height:100%;z-index:-1;pointer-events:none}
 
 /* Pantalla de carga: solo el logo de la página */
 #carga{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;background:#f4f5f7;
@@ -110,7 +99,7 @@ main{padding-bottom:24px}
 <body>
 <div id="carga" role="status" aria-label="Cargando"><img alt="" hidden></div>
 <header><img id="logo" alt="Logo" hidden></header>
-<div id="lava" aria-hidden="true"></div>
+<canvas id="lava" aria-hidden="true"></canvas>
 <main>
   <div id="wrap"><button class="nav" id="prev" aria-label="Anterior">‹</button><div id="grid" aria-live="polite"></div><button class="nav" id="next" aria-label="Siguiente">›</button></div>
   <div id="bar"><i></i></div>
@@ -200,9 +189,9 @@ function render({config, juegos}){
   if(cfg.logo_url){ logo.src = img(cfg.logo_url); logo.hidden = false }
   if(cfg.favicon_url) document.getElementById('favicon').href = img(cfg.favicon_url);
 
-  // Juegos ordenados por id
+  // Primero los que tienen banner; dentro de cada grupo, por id
   todos = juegos.filter(j=>j.nombre||j.banner)
-    .sort((a,b)=>(parseFloat(a.id)||0)-(parseFloat(b.id)||0));
+    .sort((a,b)=>(!!b.banner - !!a.banner) || (parseFloat(a.id)||0)-(parseFloat(b.id)||0));
   mostrar();
 }
 
@@ -329,41 +318,73 @@ const prev = document.getElementById('prev'), next = document.getElementById('ne
 let actual = '', sel = null;
 
 /* ===== Lámpara de magma =====
-   Cada gota se pinta con un pedacito del banner. No hace falta leer los píxeles,
-   así que funciona con imágenes de cualquier servidor. */
-const lava = document.getElementById('lava');
+   Todo se dibuja en un único lienzo de baja resolución, a 30 cuadros por segundo.
+   Cada gota se arma una sola vez por banner; después solo se mueve. */
+const lava = document.getElementById('lava'), lx = lava.getContext('2d');
 const lienzo = (w,h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c };
-const fondos = [lienzo(24,40), lienzo(24,40)]; lava.append(...fondos);
-//        x     tamaño      duración  arranque   zona del banner (sobre 24x40)
+//        x    tamaño  duración arranque  zona del banner (sobre 24x40)
 const gotas = [
-  ['12%','46vmax','7s','-1s',  2, 3], ['34%','30vmax','5s','-4s', 14, 8],
-  ['55%','52vmax','9s','-6s',  7,17], ['74%','28vmax','4.5s','-2s',2,28],
-  ['90%','44vmax','6.5s','-5s',15,27], ['22%','24vmax','5.5s','-3s',9,10]
-].map(([x,t,d,r,zx,zy]) => {
-  const el = document.createElement('div'); el.className = 'gota';
-  el.style.cssText = `--x:${x};--t:${t};--d:${d};--r:${r}`;
-  const capas = [lienzo(3,3), lienzo(3,3)]; el.append(...capas); lava.append(el);
-  return {capas, zx, zy};
-});
-let capa = 0;
+  [.12,.46,7,1,  2, 3], [.34,.30,5,4, 14, 8], [.55,.52,9,6,  7,17],
+  [.74,.28,4.5,2,2,28], [.90,.44,6.5,5,15,27], [.22,.24,5.5,3,9,10]
+];
+//              y(alto)  x(ancho)  escalaX  escalaY
+const PASOS = [[ .48, 0, 1.15, .85], [0, .06, .82, 1.22], [-.48, -.04, 1.1, .92]];
+let escena = null, anterior = null, cambio = 0, ultimoDibujo = 0;
+
+function armar(im){
+  const base = lienzo(24,40), x = base.getContext('2d');
+  x.drawImage(im,0,0,24,40);
+  x.globalCompositeOperation = 'destination-over'; x.drawImage(im,-36,-60,96,160);  // rellena las transparencias
+  const bolas = gotas.map(([,,,, zx, zy]) => {
+    const color = lienzo(3,3); color.getContext('2d').drawImage(base, zx, zy, 8, 11, 0, 0, 3, 3);
+    const c = lienzo(64,64), y = c.getContext('2d');
+    y.filter = 'saturate(1.4)'; y.drawImage(color,0,0,64,64); y.filter = 'none';
+    const g = y.createRadialGradient(32,32,0,32,32,32);        // borde suave
+    g.addColorStop(.55,'#000'); g.addColorStop(.75,'#000a'); g.addColorStop(1,'#0000');
+    y.globalCompositeOperation = 'destination-in'; y.fillStyle = g; y.fillRect(0,0,64,64);
+    return c;
+  });
+  return {base, bolas};
+}
+function dibujarEscena(e, alfa, seg){
+  if(!e || alfa <= 0) return;
+  const W = lava.width, H = lava.height, M = Math.max(W,H);
+  lx.globalAlpha = .3 * alfa; lx.drawImage(e.base,0,0,W,H);
+  lx.globalAlpha = .8 * alfa;
+  gotas.forEach(([px, tam, dur, arranque], i) => {
+    let u = ((seg + arranque) / dur) % 2; if(u > 1) u = 2 - u;   // va y vuelve
+    const k = u < .5 ? 0 : 1, a = PASOS[k], b = PASOS[k+1];
+    let f = u * 2 - k; f = f * f * (3 - 2 * f);
+    const m = n => a[n] + (b[n] - a[n]) * f;
+    const w = tam * M * m(2), h = tam * M * m(3);
+    lx.drawImage(e.bolas[i], px*W + m(1)*W - w/2, H/2 + m(0)*H - h/2, w, h);
+  });
+}
+function pintarLava(t){
+  const mezcla = quieto.matches ? 1 : Math.min(1, (t - cambio) / 500);
+  lx.clearRect(0,0,lava.width,lava.height);
+  if(mezcla < 1) dibujarEscena(anterior, 1 - mezcla, t/1000);
+  dibujarEscena(escena, mezcla, t/1000);
+}
+function medir(){
+  lava.width = Math.ceil(innerWidth/10); lava.height = Math.ceil(innerHeight/10);
+  if(escena) pintarLava(performance.now());
+}
+function latido(t){
+  requestAnimationFrame(latido);
+  // mientras se mueve el carrusel el fondo espera, así no compiten
+  if(!escena || quieto.matches || raf || arrastrando || t - ultimoDibujo < 32) return;
+  ultimoDibujo = t; pintarLava(t);
+}
 function fondo(card){
   const im = card?.querySelector('.banner img'), src = im?.src; if(!src || src === actual) return;
   actual = src;
-  const dibujar = () => {
+  const listo = () => {
     if(actual !== src) return;                          // ya se pasó a otro juego
-    const vieja = capa; capa = 1 - capa;
-    const f = fondos[capa], x = f.getContext('2d');
-    x.clearRect(0,0,24,40);
-    x.globalCompositeOperation = 'source-over'; x.drawImage(im,0,0,24,40);
-    x.globalCompositeOperation = 'destination-over'; x.drawImage(im,-36,-60,96,160);  // rellena las transparencias
-    fondos[vieja].classList.remove('on'); f.classList.add('on');
-    for(const g of gotas){
-      const c = g.capas[capa], y = c.getContext('2d');
-      y.clearRect(0,0,3,3); y.drawImage(f, g.zx, g.zy, 8, 11, 0, 0, 3, 3);
-      g.capas[vieja].classList.remove('on'); c.classList.add('on');
-    }
+    anterior = escena; escena = armar(im); cambio = performance.now();
+    if(quieto.matches) pintarLava(cambio);
   };
-  im.complete && im.naturalWidth ? dibujar() : im.addEventListener('load', dibujar, {once:true});
+  im.complete && im.naturalWidth ? listo() : im.addEventListener('load', listo, {once:true});
 }
 /* pos: dónde está el carrusel (puede ser 1.37) · meta: hacia dónde va · sel: el juego del medio */
 let arrastrando = false, rodando = false, finRueda = 0;
@@ -431,7 +452,7 @@ function ir(i){
   clearTimeout(finRueda); rodando = false;
   sel = meta = limitar(i); marcar(); animar();
 }
-addEventListener('resize', () => { ancho = 0; pintar() });
+addEventListener('resize', () => { ancho = 0; pintar(); medir() });
 prev.onclick = () => ir(sel - 1); next.onclick = () => ir(sel + 1);
 new MutationObserver(sync).observe(grid, {childList:true});
 // tocar uno del costado lo trae al medio; recién el del medio abre el juego
@@ -525,6 +546,8 @@ grid.addEventListener('click', e => {
   aviso.classList.add('on'); clearTimeout(tAviso); tAviso = setTimeout(() => aviso.classList.remove('on'), 2200);
 });
 
+medir();
+requestAnimationFrame(latido);
 load();
 }
 </script>

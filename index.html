@@ -33,7 +33,7 @@ main{padding-bottom:24px}
 
 /* Carrusel: la posición de cada juego la maneja el script cuadro a cuadro */
 #wrap{position:relative}
-#grid{--w:max(180px,min(360px,calc(100vw - var(--cover) - 24px),calc((100vh - var(--logo) - var(--cover) / 2 - 130px) * 9 / 16)));
+#grid{--w:max(180px,min(360px,calc(100vw - var(--cover) - 24px),calc((100vh - var(--logo) - var(--cover) / 2 - 190px) * 9 / 16)));
   position:relative;overflow:hidden;overflow:clip;touch-action:pan-y;cursor:grab;user-select:none;-webkit-user-select:none;
   height:calc(var(--w) * 16 / 9 + var(--cover) / 2 + 40px)}
 #grid.drag,#grid.drag .game{cursor:grabbing}
@@ -69,7 +69,18 @@ main{padding-bottom:24px}
 #bar{margin:10px auto 0;display:flex;justify-content:center;gap:8px}
 #bar i{width:7px;height:7px;border-radius:9px;background:var(--ink);opacity:.25;cursor:pointer;transition:width .2s ease,opacity .2s}
 #bar i.on{width:22px;opacity:.8}
+#grid:empty{height:0}
 #msg{text-align:center;opacity:.75;padding:60px 0;font-size:17px}
+
+/* Categorías: Juegos / Páginas */
+#cats{display:flex;justify-content:center;gap:clamp(12px,3vw,40px);margin-top:26px;padding:0 16px}
+/* solo texto, con la misma letra que el nombre de los juegos; el activo se ve pleno y el otro apagado */
+#cats button{padding:10px 16px;border:0;background:none;cursor:pointer;
+  font-family:inherit;text-transform:uppercase;font-weight:800;font-size:clamp(17px,1.8vw,24px);line-height:1.1;
+  color:#111;text-shadow:0 1px 8px #ffffff99;opacity:.4;transition:opacity .2s}
+#cats button:hover{opacity:.7}
+#cats button[aria-pressed=true]{opacity:1}
+#cats button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
 
 /* Aviso de juego en desarrollo */
 #aviso{position:fixed;left:50%;bottom:32px;z-index:50;max-width:calc(100% - 32px);padding:14px 22px;border-radius:12px;
@@ -86,6 +97,10 @@ main{padding-bottom:24px}
   <div id="wrap"><button class="nav" id="prev" aria-label="Anterior">‹</button><div id="grid" aria-live="polite"></div><button class="nav" id="next" aria-label="Siguiente">›</button></div>
   <div id="bar"><i></i></div>
   <p id="msg" hidden></p>
+  <nav id="cats" aria-label="Categorías">
+    <button type="button" data-cat="juegos" aria-pressed="true">Juegos</button>
+    <button type="button" data-cat="paginas" aria-pressed="false">Páginas</button>
+  </nav>
 </main>
 <div id="aviso" role="status"></div>
 
@@ -142,6 +157,25 @@ function safeLink(url){
 }
 const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
+/* Categorías: columna "categoria" de la hoja Juegos. Si dice "pagina" o "paginas" va a Páginas;
+   vacía o con cualquier otra cosa, va a Juegos. */
+const cats = document.getElementById('cats');
+let cat = 'juegos', todos = null; const guardado = {};   // guardado: en qué juego quedó cada categoría
+const catDe = j => /^p[aá]gina/i.test((j.categoria || j['categoría'] || '').normalize('NFC')) ? 'paginas' : 'juegos';
+cats.addEventListener('click', e => {
+  const b = e.target.closest('button'); if(!b || b.dataset.cat === cat) return;
+  guardado[cat] = sel; cat = b.dataset.cat;
+  for(const x of cats.children) x.setAttribute('aria-pressed', x === b);
+  if(!todos) return;                                    // todavía cargando: se muestra al llegar los datos
+  clearTimeout(finRueda); parar(); rodando = arrastrando = false; g0 = null; vel = 0; grid.classList.remove('drag');
+  sel = guardado[cat] ?? null; if(sel !== null) pos = meta = sel;
+  mostrar();
+  if(!quieto.matches) grid.animate([{opacity:0},{opacity:1}], 250);
+});
+
+/* Columna "titulo": SI = el banner ya trae su propio título, así que no se escribe el nombre. Vacía o NO = se escribe. */
+const tituloPropio = j => /^(s[ií]|true)$/i.test((j.titulo || j['título'] || '').normalize('NFC'));
+
 function render({config, juegos}){
   // Logo
   const cfg = Object.fromEntries(config.map(r=>[r.clave, r.valor]));
@@ -149,10 +183,15 @@ function render({config, juegos}){
   if(cfg.favicon_url) document.getElementById('favicon').href = img(cfg.favicon_url);
 
   // Juegos ordenados por id
-  const list = juegos.filter(j=>j.nombre||j.banner)
+  todos = juegos.filter(j=>j.nombre||j.banner)
     .sort((a,b)=>(parseFloat(a.id)||0)-(parseFloat(b.id)||0));
+  mostrar();
+}
 
-  if(!list.length){ grid.innerHTML=''; msg.textContent='Todavía no hay juegos.'; msg.hidden=false; return }
+// Dibuja solo lo de la categoría elegida
+function mostrar(){
+  const list = todos.filter(j => catDe(j) === cat);
+  if(!list.length){ grid.innerHTML=''; msg.textContent=`Todavía no hay ${cat==='paginas'?'páginas':'juegos'}.`; msg.hidden=false; return }
   msg.hidden = true;
 
   lista = list;
@@ -163,7 +202,7 @@ function render({config, juegos}){
     return `<a data-i="${i}" class="game" ${soon?'role="button"':`href="${esc(link)}" target="_blank" rel="noopener"`} aria-label="${esc(j.nombre)}${soon?' (en desarrollo)':''}">
       <div class="banner${j.banner?'':' vacio'}">${j.banner?`<img src="${esc(img(j.banner))}" alt="" ${lazy} decoding="async">`:''}</div>
       ${j.logo?`<div class="cover"><img src="${esc(img(j.logo,300))}" alt="" ${lazy} decoding="async"></div>`:''}
-      <span class="name${j.banner?' on-dark':''}" data-bg="${j.banner?esc(img(j.banner,120)):''}">${esc(j.nombre)}</span>
+      <span class="name${j.banner?' on-dark':''}" ${tituloPropio(j)?'hidden':''} data-bg="${j.banner?esc(img(j.banner,120)):''}">${esc(j.nombre)}</span>
     </a>`;
   }).join('');
   grid.querySelectorAll('.banner img').forEach(im=>{ im.onerror=()=>{ im.parentNode.classList.add('vacio'); im.remove() } });
@@ -300,7 +339,7 @@ function sync(){
   cartas = [...grid.children].map(el => ({el, img:el.querySelector('.banner img'), textos:el.querySelectorAll('.name,.cover')}));
   const n = cartas.length, real = !!grid.querySelector('[data-i]');
   prev.hidden = next.hidden = bar.hidden = !real || n < 2;
-  if(!n) return;
+  if(!n){ sel = null; actual = ''; capas.forEach(c => c.classList.remove('on')); return }
   ancho = 0;
   if(real){
     if(sel === null) sel = pos = meta = n > 2 ? 1 : 0;

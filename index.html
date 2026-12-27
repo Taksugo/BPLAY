@@ -21,9 +21,19 @@ html,body{background:var(--bg);color:var(--ink)}
 body{font-family:Rubik,system-ui,sans-serif;min-height:100vh;overflow-x:clip;isolation:isolate;
   background:radial-gradient(1200px 700px at 50% -10%,#ffffff 0%,transparent 70%),linear-gradient(180deg,#fafbfc,#eceef2)}
 
-/* Fondo que cambia con el juego (el banner dibujado en 24x40 y estirado: difumina gratis) */
-.bg{position:fixed;inset:0;width:100%;height:100%;z-index:-1;opacity:0;pointer-events:none;transition:opacity .3s ease}
-.bg.on{opacity:.4}
+/* Fondo "lámpara de magma": se dibuja chiquito y se estira suavizado */
+#lava{position:fixed;left:-24px;top:-24px;width:calc(100% + 48px);height:calc(100% + 48px);z-index:-1;pointer-events:none;filter:blur(7px)}
+
+/* Pantalla de carga */
+#carga{position:fixed;inset:0;z-index:100;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;
+  background:#0d0e13;color:#fff;transition:opacity .5s ease,visibility .5s}
+#carga.fuera{opacity:0;visibility:hidden}
+#carga .orbe{width:64px;height:64px;border-radius:44% 56% 52% 48%;background:linear-gradient(160deg,#ff8a5b,#ff3d81 55%,#7b5cff);
+  box-shadow:0 0 40px #ff3d8166;animation:magma 2.4s ease-in-out infinite}
+#carga .barra{width:min(220px,60vw);height:2px;background:#ffffff22;overflow:hidden}
+#carga .barra i{display:block;height:100%;background:#fff;transform:scaleX(0);transform-origin:left;transition:transform .25s}
+#carga span{font-weight:500;font-size:13px;opacity:.6;font-variant-numeric:tabular-nums}
+@keyframes magma{50%{border-radius:58% 42% 40% 60%;transform:translateY(-10px) scale(.92,1.1) rotate(25deg)}}
 
 /* Logo centrado arriba */
 header{position:relative;z-index:10;display:flex;justify-content:center;align-items:center;
@@ -91,8 +101,9 @@ main{padding-bottom:24px}
 </style>
 </head>
 <body>
+<div id="carga" role="status" aria-label="Cargando"><div class="orbe"></div><div class="barra"><i></i></div><span>0%</span></div>
 <header><img id="logo" alt="Logo" hidden></header>
-<canvas class="bg" width="24" height="40"></canvas><canvas class="bg" width="24" height="40"></canvas>
+<canvas id="lava" aria-hidden="true"></canvas>
 <main>
   <div id="wrap"><button class="nav" id="prev" aria-label="Anterior">‹</button><div id="grid" aria-live="polite"></div><button class="nav" id="next" aria-label="Siguiente">›</button></div>
   <div id="bar"><i></i></div>
@@ -250,11 +261,42 @@ function skeleton(n=4){
   grid.innerHTML = Array.from({length:n},()=>'<div class="game"><div class="banner vacio"></div></div>').join('');
 }
 
+/* Pantalla de carga: espera logo, banners y portadas de las DOS categorías, y la letra */
+const carga = document.getElementById('carga');
+function progreso(p){
+  carga.querySelector('i').style.transform = `scaleX(${p})`;
+  carga.querySelector('span').textContent = Math.round(p*100) + '%';
+}
+function abrir(){ carga.classList.add('fuera') }
+function precargar({config, juegos}, avisar){
+  const cfg = Object.fromEntries(config.map(r=>[r.clave, r.valor]));
+  const urls = [cfg.logo_url && img(cfg.logo_url),
+    ...juegos.flatMap(j=>[j.banner && img(j.banner), j.logo && img(j.logo,300)])].filter(Boolean);
+  const tareas = urls.map(u => new Promise(ok => {
+    const im = new Image();
+    im.onload = () => (im.decode ? im.decode() : Promise.resolve()).then(ok, ok);
+    im.onerror = ok;                        // una imagen rota no traba la carga
+    im.src = u;
+  }));
+  // copias chicas: de ahí salen los colores del fondo y el color del nombre
+  juegos.forEach(j => j.banner && tareas.push(zoneLum(img(j.banner,120))));
+  if(document.fonts) tareas.push(document.fonts.load('800 20px Rubik').catch(()=>{}));
+  let hechas = 0;
+  tareas.forEach(t => t.then(() => { if(avisar) progreso(++hechas / tareas.length) }));
+  return Promise.all(tareas);
+}
+/* tope de seguridad: con internet muy lento la página se abre igual */
+const esperaMax = ms => new Promise(ok => setTimeout(ok, ms));
+
 async function load(){
-  // 1) Mostrar al instante lo que haya en caché
+  // 1) Si hay caché, cargar sus imágenes y abrir
   let cached=null;
   try{ cached = JSON.parse(localStorage.getItem(CACHE_KEY)) }catch{}
-  if(cached) render(cached); else skeleton();
+  let primera = null;
+  if(cached){
+    render(cached);
+    primera = Promise.race([precargar(cached, true), esperaMax(15000)]).then(abrir);
+  } else skeleton();
 
   // 2) Pedir ambas hojas en paralelo y actualizar
   try{
@@ -262,6 +304,8 @@ async function load(){
     const data = { config, juegos };
     const str = JSON.stringify(data);
     if(!cached || str !== JSON.stringify(cached)){
+      await primera;
+      await Promise.race([precargar(data, !cached), esperaMax(15000)]);
       render(data);
       try{ localStorage.setItem(CACHE_KEY, str) }catch{}
     }
@@ -269,24 +313,99 @@ async function load(){
     console.error('Error cargando Google Sheets', e);
     if(!cached){ grid.innerHTML=''; msg.textContent='No se pudieron cargar los juegos ('+(e.message||e)+').'; msg.hidden=false }
   }
+  await primera; abrir();
 }
 
 /* Carrusel: un juego principal en el medio, los demás más chicos a los costados */
 const prev = document.getElementById('prev'), next = document.getElementById('next'), bar = document.getElementById('bar');
-const capas = document.querySelectorAll('.bg'); let capa = 0, actual = '', sel = null;
+let actual = '', sel = null;
+
+/* ===== Lámpara de magma ===== */
+const lava = document.getElementById('lava'), lx = lava.getContext('2d');
+const BASE = [[123,92,255],[255,61,129],[255,138,91]];      // si no se pueden leer los colores
+let meta_col = BASE.map(c=>[...c]), col = BASE.map(c=>[...c]), pix, LW = 0, LH = 0;
+const gotas = Array.from({length:6}, (_,i) => ({
+  x:(i*.618+.08)%1, fase:i*2.4, vel:.035+(i%3)*.012, r:.085+(i%3)*.03, c:i%3 }));
+function medir(){
+  LW = lava.width = Math.ceil(innerWidth/7); LH = lava.height = Math.ceil(innerHeight/7);
+  pix = lx.createImageData(LW, LH);
+}
+function magma(t){
+  for(let k=0;k<3;k++) for(let n=0;n<3;n++) col[k][n] += (meta_col[k][n]-col[k][n])*.07;
+  const lado = Math.max(LW,LH)*.75;
+  const b = gotas.map(g => {
+    const a = t*g.vel + g.fase, r = g.r*lado*(1+.18*Math.sin(a*2.3));
+    return { x:(g.x + .12*Math.sin(a*1.7))*LW, y:(.5 - .62*Math.cos(a*2))*LH, r2:r*r, c:col[g.c] };
+  });
+  const d = pix.data, liq = col[0].map(v => v + (255-v)*.8);    // líquido: el color principal muy clarito
+  for(let y=0, i=0; y<LH; y++) for(let x=0; x<LW; x++, i+=4){
+    let f=0, W=0, R=0, G=0, B=0;
+    for(const g of b){
+      const dx=x-g.x, dy=(y-g.y)*.82, v=g.r2/(dx*dx+dy*dy+1), w=v*v;
+      f+=v; W+=w; R+=g.c[0]*w; G+=g.c[1]*w; B+=g.c[2]*w; 
+    }
+    R/=W; G/=W; B/=W;
+    let a = Math.max(0, Math.min(1, (f-.8)/.45)); a = a*a*(3-2*a)*.82;
+    const halo = Math.min(1,f)*.22;                            // brillo alrededor de cada gota
+    const m = a + (1-a)*halo;
+    d[i]   = liq[0] + (R-liq[0])*m;
+    d[i+1] = liq[1] + (G-liq[1])*m;
+    d[i+2] = liq[2] + (B-liq[2])*m;
+    d[i+3] = 255;
+  }
+  lx.putImageData(pix,0,0);
+}
+const sinMov = matchMedia('(prefers-reduced-motion: reduce)');
+let ultimoCuadro = 0;
+function latir(ms){
+  if(ms - ultimoCuadro > 32){ ultimoCuadro = ms; magma(sinMov.matches ? 4 : ms/1000) }   // ~30 fps
+  requestAnimationFrame(latir);
+}
+medir(); addEventListener('resize', medir); magma(4); requestAnimationFrame(latir);
+
+/* Saca los 3 colores que más se notan en una imagen */
+const paletas = new Map();
+function paleta(src){
+  if(paletas.has(src)) return paletas.get(src);
+  const p = new Promise(res => {
+    const im = new Image(); im.crossOrigin = 'anonymous';
+    im.onload = () => {
+      try{
+        const c = document.createElement('canvas'); c.width = 36; c.height = 64;
+        const x = c.getContext('2d',{willReadFrequently:true}); x.drawImage(im,0,0,36,64);
+        const d = x.getImageData(0,0,36,64).data, grupos = new Map();
+        for(let i=0;i<d.length;i+=4){
+          if(d[i+3] < 200) continue;
+          const r=d[i], g=d[i+1], b=d[i+2], k=(r>>5)*64+(g>>5)*8+(b>>5);
+          const max=Math.max(r,g,b), sat=max ? (max-Math.min(r,g,b))/max : 0;
+          const peso = .08 + sat*sat*(max/255);                // los colores vivos pesan más
+          const q = grupos.get(k) || [0,0,0,0];
+          q[0]+=r*peso; q[1]+=g*peso; q[2]+=b*peso; q[3]+=peso; grupos.set(k,q);
+        }
+        const orden = [...grupos.values()].sort((a,b)=>b[3]-a[3]).map(q=>[q[0]/q[3],q[1]/q[3],q[2]/q[3]]);
+        const elegidos = [];
+        for(const c of orden){
+          if(elegidos.every(e => Math.hypot(e[0]-c[0],e[1]-c[1],e[2]-c[2]) > 80)) elegidos.push(c);
+          if(elegidos.length === 3) break;
+        }
+        const n = elegidos.length;
+        res(n ? [0,1,2].map(i => elegidos[i % n]) : BASE);
+      }catch{ res(BASE) }
+    };
+    im.onerror = () => res(BASE);
+    im.src = src;
+  });
+  paletas.set(src,p); return p;
+}
+/* los colores muy oscuros se aclaran para que se lea el texto negro */
+function aclarar(c){
+  const l = (.2126*c[0] + .7152*c[1] + .0722*c[2])/255, m = l < .42 ? (.42-l)/(1-l) : 0;
+  return c.map(v => v + (255-v)*m);
+}
 function fondo(card){
-  const im = card?.querySelector('.banner img'), src = im?.src; if(!src || src === actual) return;
+  const src = card?.querySelector('.name')?.dataset.bg; if(!src || src === actual) return;
   actual = src;
-  const dibujar = () => {
-    if(actual !== src) return;                          // ya se pasó a otro juego
-    capas[capa].classList.remove('on'); capa = 1 - capa;
-    const c = capas[capa], x = c.getContext('2d');
-    x.clearRect(0, 0, 24, 40);                          // que no quede el anterior detrás de un PNG transparente
-    x.globalCompositeOperation = 'source-over'; x.drawImage(im, 0, 0, 24, 40);
-    x.globalCompositeOperation = 'destination-over'; x.drawImage(im, -36, -60, 96, 160);   // rellena los huecos con sus colores
-    c.classList.add('on');
-  };
-  im.complete && im.naturalWidth ? dibujar() : im.addEventListener('load', dibujar, {once:true});
+  paleta(src).then(cs => { if(actual === src) meta_col = cs.map(aclarar) });
 }
 /* pos: dónde está el carrusel (puede ser 1.37) · meta: hacia dónde va · sel: el juego del medio */
 let arrastrando = false, rodando = false, finRueda = 0;
@@ -339,7 +458,7 @@ function sync(){
   cartas = [...grid.children].map(el => ({el, img:el.querySelector('.banner img'), textos:el.querySelectorAll('.name,.cover')}));
   const n = cartas.length, real = !!grid.querySelector('[data-i]');
   prev.hidden = next.hidden = bar.hidden = !real || n < 2;
-  if(!n){ sel = null; actual = ''; capas.forEach(c => c.classList.remove('on')); return }
+  if(!n){ sel = null; actual = ''; return }
   ancho = 0;
   if(real){
     if(sel === null) sel = pos = meta = n > 2 ? 1 : 0;

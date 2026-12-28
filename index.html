@@ -21,8 +21,9 @@ html,body{background:var(--bg);color:var(--ink)}
 body{font-family:Rubik,system-ui,sans-serif;min-height:100vh;overflow-x:clip;isolation:isolate;
   background:radial-gradient(1200px 700px at 50% -10%,#ffffff 0%,transparent 70%),linear-gradient(180deg,#fafbfc,#eceef2)}
 
-/* Fondo "lámpara de magma": un solo lienzo chiquito estirado a toda la pantalla (el estirado ya lo difumina) */
-#lava{position:fixed;left:0;top:0;width:100%;height:100%;z-index:-1;pointer-events:none}
+/* Fondo animado: ondas de seda y partículas, en grises */
+#ondas{position:fixed;left:0;top:0;width:100%;height:100%;z-index:-1;pointer-events:none;
+  background:radial-gradient(90% 70% at 50% 0%,#fafbfc 0%,#fafbfc00 100%),linear-gradient(180deg,#eceef2 0%,#d3d6dc 55%,#bfc3cb 100%)}
 
 /* Pantalla de carga: solo el logo de la página */
 #carga{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;background:#f4f5f7;
@@ -99,7 +100,7 @@ main{padding-bottom:24px}
 <body>
 <div id="carga" role="status" aria-label="Cargando"><img alt="" hidden></div>
 <header><img id="logo" alt="Logo" hidden></header>
-<canvas id="lava" aria-hidden="true"></canvas>
+<canvas id="ondas" aria-hidden="true"></canvas>
 <main>
   <div id="wrap"><button class="nav" id="prev" aria-label="Anterior">‹</button><div id="grid" aria-live="polite"></div><button class="nav" id="next" aria-label="Siguiente">›</button></div>
   <div id="bar"><i></i></div>
@@ -277,7 +278,7 @@ function precargar({config, juegos}){
     im.onerror = ok;                        // una imagen rota no traba la carga
     im.src = u;
   }));
-  // copias chicas: de ahí salen los colores del fondo y el color del nombre
+  // copias chicas: de ahí sale el color del nombre
   juegos.forEach(j => j.banner && tareas.push(zoneLum(img(j.banner,120))));
   if(document.fonts) tareas.push(document.fonts.load('800 20px Rubik').catch(()=>{}));
   return Promise.all(tareas);
@@ -315,95 +316,80 @@ async function load(){
 
 /* Carrusel: un juego principal en el medio, los demás más chicos a los costados */
 const prev = document.getElementById('prev'), next = document.getElementById('next'), bar = document.getElementById('bar');
-let actual = '', sel = null;
+let sel = null;
 
-/* ===== Lámpara de magma =====
-   Todo se dibuja en un único lienzo de baja resolución, a 30 cuadros por segundo.
-   Cada gota se arma una sola vez por banner; después solo se mueve. */
-const lava = document.getElementById('lava'), lx = lava.getContext('2d');
-const lienzo = (w,h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c };
-//        x    tamaño  duración arranque  zona del banner (sobre 24x40)
-const gotas = [
-  [.12,.46,7,1,  2, 3], [.34,.30,5,4, 14, 8], [.55,.52,9,6,  7,17],
-  [.74,.28,4.5,2,2,28], [.90,.44,6.5,5,15,27], [.22,.24,5.5,3,9,10]
+/* ===== Fondo de ondas =====
+   Cintas translúcidas que ondulan despacio, con el borde iluminado y partículas flotando alrededor. */
+const VELOCIDAD = 1;                                    // más alto = ondas más rápidas
+const lienzoO = document.getElementById('ondas'), ox = lienzoO.getContext('2d');
+// los tres números del color tienen que ser iguales: así el gris no se tiñe
+//  altura  alto de ola  largo  velocidad  fase  ancho de cinta  color (RGB)    fuerza  brillo del borde
+const cintas = [
+  [.50, .13, 3.1,  .16, 0.0, .34, '134,134,134', .34, .35],
+  [.60, .11, 4.0, -.13, 1.9, .30, '255,255,255', .55, .75],
+  [.56, .15, 2.6,  .11, 3.7, .26, '110,110,110', .30, .45],
+  [.68, .10, 4.7,  .19, 5.1, .24, '255,255,255', .60, .95],
+  [.76, .09, 3.5, -.15, 2.6, .28, '146,146,146', .36, .60]
 ];
-//              y(alto)  x(ancho)  escalaX  escalaY
-const PASOS = [[ .48, 0, 1.15, .85], [0, .06, .82, 1.22], [-.48, -.04, 1.1, .92]];
-/* Transición: lo que se ve es siempre una mezcla entre los colores de partida y los del banner nuevo */
-const DURA = 1400;                                      // milisegundos que tarda en cambiar de color
-const juegoDeColores = () => ({base:lienzo(24,40), bolas:gotas.map(() => lienzo(64,64))});
-let desdeC = juegoDeColores(), ahoraC = juegoDeColores(), haciaC = null, cambio = 0, mezclado = 1, ultimoDibujo = 0;
-function mezclar(destino, a, b, p){                     // destino = a·(1-p) + b·p
-  const x = destino.getContext('2d');
-  x.clearRect(0,0,destino.width,destino.height);
-  x.globalCompositeOperation = 'lighter';
-  x.globalAlpha = 1 - p; x.drawImage(a,0,0);
-  x.globalAlpha = p; x.drawImage(b,0,0);
-}
-function avanzar(t){
-  if(!haciaC || mezclado === 1) return;
-  const p = quieto.matches ? 1 : Math.max(0, Math.min(1, (t - cambio) / DURA));
-  const suave = p * p * (3 - 2 * p);                    // arranca y frena de a poco
-  mezclar(ahoraC.base, desdeC.base, haciaC.base, suave);
-  ahoraC.bolas.forEach((c, i) => mezclar(c, desdeC.bolas[i], haciaC.bolas[i], suave));
-  mezclado = p;
-}
-
-function armar(im){
-  const base = lienzo(24,40), x = base.getContext('2d');
-  x.drawImage(im,0,0,24,40);
-  x.globalCompositeOperation = 'destination-over'; x.drawImage(im,-36,-60,96,160);  // rellena las transparencias
-  const bolas = gotas.map(([,,,, zx, zy]) => {
-    const color = lienzo(3,3); color.getContext('2d').drawImage(base, zx, zy, 8, 11, 0, 0, 3, 3);
-    const c = lienzo(64,64), y = c.getContext('2d');
-    y.filter = 'saturate(1.4)'; y.drawImage(color,0,0,64,64); y.filter = 'none';
-    const g = y.createRadialGradient(32,32,0,32,32,32);        // borde suave
-    g.addColorStop(.55,'#000'); g.addColorStop(.75,'#000a'); g.addColorStop(1,'#0000');
-    y.globalCompositeOperation = 'destination-in'; y.fillStyle = g; y.fillRect(0,0,64,64);
-    return c;
+const CAPAS = 12, TRAMOS = 56;                          // suavidad del degradé y de la curva
+const azar = (a, b) => a + Math.random() * (b - a);
+const particulas = Array.from({length:55}, () => ({
+  x:azar(0,1), y:azar(-.26,.24), tam:Math.random() < .15 ? azar(7,13) : azar(1.6,4.5),
+  vx:azar(.004,.016), fase:azar(0,6.28), pulso:azar(.4,1.1), luz:azar(.45,1)
+}));
+const brillo = document.createElement('canvas'); brillo.width = brillo.height = 32;
+{ const b = brillo.getContext('2d'), g = b.createRadialGradient(16,16,0,16,16,16);
+  g.addColorStop(0,'#fff'); g.addColorStop(.35,'#ffffffd0'); g.addColorStop(1,'#fff0');
+  b.fillStyle = g; b.fillRect(0,0,32,32) }
+let bordes = [], ultimoDibujo = 0, estirar = 1;          // estirar: olas más largas en pantallas angostas
+const ola = (c, u, t) => c[0] + c[1] * (.62 * Math.sin(u * c[2] * estirar + t * c[3] * 2 + c[4]) + .38 * Math.sin(u * c[2] * 1.7 * estirar - t * c[3] * 1.3 + c[4] * 2.3));
+function pintarOndas(ms){
+  const t = ms / 1000 * VELOCIDAD, W = lienzoO.width, H = lienzoO.height;
+  ox.clearRect(0,0,W,H);
+  cintas.forEach((c, n) => {
+    const arriba = [], alto = [];
+    for(let i = 0; i <= TRAMOS; i++){
+      const u = i / TRAMOS;
+      arriba.push(ola(c, u, t) * H);
+      alto.push(c[5] * H * (.12 + .88 * (.5 + .5 * Math.sin(u * 3.3 + t * c[3] * 1.6 + c[4] * 1.4))));   // la cinta se afina y se ensancha, como si girara
+    }
+    const X = i => i / TRAMOS * W;
+    ox.fillStyle = `rgba(${c[6]},${c[7] / CAPAS})`;
+    for(let k = 1; k <= CAPAS; k++){                    // más densa junto al borde, se desvanece hacia abajo
+      ox.beginPath(); ox.moveTo(0, arriba[0]);
+      for(let i = 1; i <= TRAMOS; i++) ox.lineTo(X(i), arriba[i]);
+      for(let i = TRAMOS; i >= 0; i--) ox.lineTo(X(i), arriba[i] + alto[i] * k / CAPAS);
+      ox.fill();
+    }
+    ox.beginPath(); ox.moveTo(0, arriba[0]);
+    for(let i = 1; i <= TRAMOS; i++) ox.lineTo(X(i), arriba[i]);
+    ox.strokeStyle = bordes[n]; ox.lineWidth = 1.3; ox.stroke();
   });
-  return {base, bolas};
-}
-function dibujarEscena(e, seg){
-  const W = lava.width, H = lava.height, M = Math.max(W,H);
-  lx.globalAlpha = .3; lx.drawImage(e.base,0,0,W,H);
-  lx.globalAlpha = .8;
-  gotas.forEach(([px, tam, dur, arranque], i) => {
-    let u = ((seg + arranque) / dur) % 2; if(u > 1) u = 2 - u;   // va y vuelve
-    const k = u < .5 ? 0 : 1, a = PASOS[k], b = PASOS[k+1];
-    let f = u * 2 - k; f = f * f * (3 - 2 * f);
-    const m = n => a[n] + (b[n] - a[n]) * f;
-    const w = tam * M * m(2), h = tam * M * m(3);
-    lx.drawImage(e.bolas[i], px*W + m(1)*W - w/2, H/2 + m(0)*H - h/2, w, h);
-  });
-}
-function pintarLava(t){
-  avanzar(t);
-  lx.clearRect(0,0,lava.width,lava.height);
-  dibujarEscena(ahoraC, t/1000);
+  const esc = W / innerWidth;
+  for(const p of particulas){
+    const x = (p.x + t * p.vx) % 1;
+    const y = ola(cintas[3], x, t) + p.y + .02 * Math.sin(t * p.pulso + p.fase);   // acompañan a la onda
+    const orilla = Math.min(1, x * 10, (1 - x) * 10);   // aparecen y se van sin saltos
+    ox.globalAlpha = p.luz * orilla * (.35 + .65 * (.5 + .5 * Math.sin(t * p.pulso * 1.4 + p.fase))) * (p.tam > 6 ? .5 : 1);
+    const d = p.tam * 2 * esc; ox.drawImage(brillo, x * W - d / 2, y * H - d / 2, d, d);
+  }
+  ox.globalAlpha = 1;
 }
 function medir(){
-  lava.width = Math.ceil(innerWidth/10); lava.height = Math.ceil(innerHeight/10);
-  if(haciaC) pintarLava(performance.now());
+  const e = Math.min(1, 1200 / innerWidth);             // en monitores grandes se dibuja más chico y se estira
+  lienzoO.width = Math.ceil(innerWidth * e); lienzoO.height = Math.ceil(innerHeight * e);
+  estirar = Math.min(1, .4 + .4 * innerWidth / innerHeight);
+  bordes = cintas.map((c, n) => {
+    const g = ox.createLinearGradient(0,0,lienzoO.width,0), m = .3 + n * .1;
+    g.addColorStop(0,'rgba(255,255,255,.08)'); g.addColorStop(m,`rgba(255,255,255,${c[8]})`); g.addColorStop(1,'rgba(255,255,255,.12)');
+    return g;
+  });
+  pintarOndas(performance.now());
 }
 function latido(t){
   requestAnimationFrame(latido);
-  if(!haciaC || quieto.matches || t - ultimoDibujo < 32) return;
-  ultimoDibujo = t; pintarLava(t);
-}
-function fondo(card){
-  const im = card?.querySelector('.banner img'), src = im?.src; if(!src || src === actual) return;
-  actual = src;
-  const listo = () => {
-    if(actual !== src) return;                          // ya se pasó a otro juego
-    [desdeC, ahoraC] = [ahoraC, desdeC];                // se parte del color que se está viendo
-    ahoraC.base.getContext('2d').clearRect(0,0,24,40);
-    mezclar(ahoraC.base, desdeC.base, desdeC.base, 0);
-    ahoraC.bolas.forEach((c, i) => mezclar(c, desdeC.bolas[i], desdeC.bolas[i], 0));
-    haciaC = armar(im); cambio = performance.now(); mezclado = 0;
-    if(quieto.matches) pintarLava(cambio);
-  };
-  im.complete && im.naturalWidth ? listo() : im.addEventListener('load', listo, {once:true});
+  if(quieto.matches || t - ultimoDibujo < 15) return;   // tope de ~60 cuadros por segundo
+  ultimoDibujo = t; pintarOndas(t);
 }
 /* pos: dónde está el carrusel (puede ser 1.37) · meta: hacia dónde va · sel: el juego del medio */
 let arrastrando = false, rodando = false, finRueda = 0;
@@ -450,13 +436,12 @@ function marcar(){
   const n = cartas.length; if(!n || sel === null) return;
   cartas.forEach((c, i) => { c.el.tabIndex = i === sel ? 0 : -1; c.el.classList.toggle('main', i === sel); bar.children[i].classList.toggle('on', i === sel) });
   prev.disabled = sel <= 0; next.disabled = sel >= n - 1;
-  fondo(cartas[sel].el);                                  // los colores siguen al del medio
 }
 function sync(){
   cartas = [...grid.children].map(el => ({el, img:el.querySelector('.banner img'), textos:el.querySelectorAll('.name,.cover')}));
   const n = cartas.length, real = !!grid.querySelector('[data-i]');
   prev.hidden = next.hidden = bar.hidden = !real || n < 2;
-  if(!n){ sel = null; actual = ''; return }
+  if(!n){ sel = null; return }
   ancho = 0;
   if(real){
     if(sel === null) sel = pos = meta = n > 2 ? 1 : 0;

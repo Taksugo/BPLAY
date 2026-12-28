@@ -76,7 +76,15 @@ main{padding-bottom:24px}
 #bar{margin:10px auto 0;display:flex;justify-content:center;gap:8px}
 #bar i{width:7px;height:7px;border-radius:9px;background:var(--ink);opacity:.25;cursor:pointer;transition:width .2s ease,opacity .2s}
 #bar i.on{width:22px;opacity:.8}
-#grid:empty{height:0}
+main:not(.cambiando) #grid:empty{height:0}
+
+/* Cambio de categoría: lo anterior se desvanece, gira el símbolo y entra todo junto */
+#grid,#bar{transition:opacity .16s ease}
+.cambiando #grid,.cambiando #bar,.cambiando .nav{opacity:0;pointer-events:none}
+#espera{position:absolute;left:50%;top:calc(50% - 45px);width:52px;height:52px;margin-left:-26px;z-index:6;border-radius:50%;
+  border:5px solid #2b2e3524;border-top-color:var(--ink);opacity:0;pointer-events:none;animation:girar .8s linear infinite paused;transition:opacity .15s}
+.cambiando #espera{opacity:1;animation-play-state:running;transition:opacity .2s .15s}   /* si carga al instante, ni llega a aparecer */
+@keyframes girar{to{transform:rotate(1turn)}}
 #msg{text-align:center;opacity:.75;padding:60px 0;font-size:17px}
 
 /* Categorías: Juegos / Páginas */
@@ -102,7 +110,7 @@ main{padding-bottom:24px}
 <header><img id="logo" alt="Logo" hidden></header>
 <canvas id="ondas" aria-hidden="true"></canvas>
 <main>
-  <div id="wrap"><button class="nav" id="prev" aria-label="Anterior">‹</button><div id="grid" aria-live="polite"></div><button class="nav" id="next" aria-label="Siguiente">›</button></div>
+  <div id="wrap"><button class="nav" id="prev" aria-label="Anterior">‹</button><div id="grid" aria-live="polite"></div><button class="nav" id="next" aria-label="Siguiente">›</button><div id="espera" aria-hidden="true"></div></div>
   <div id="bar"><i></i></div>
   <p id="msg" hidden></p>
   <nav id="cats" aria-label="Categorías">
@@ -172,13 +180,14 @@ let cat = 'juegos', todos = null; const guardado = {};   // guardado: en qué ju
 const catDe = j => /^p[aá]gina/i.test((j.categoria || j['categoría'] || '').normalize('NFC')) ? 'paginas' : 'juegos';
 cats.addEventListener('click', e => {
   const b = e.target.closest('button'); if(!b || b.dataset.cat === cat) return;
-  guardado[cat] = sel; cat = b.dataset.cat;
+  if(sel !== null) guardado[cat] = sel;
+  cat = b.dataset.cat;
   for(const x of cats.children) x.setAttribute('aria-pressed', x === b);
   if(!todos) return;                                    // todavía cargando: se muestra al llegar los datos
   clearTimeout(finRueda); parar(); rodando = arrastrando = false; g0 = null; vel = 0; grid.classList.remove('drag');
-  sel = guardado[cat] ?? null; if(sel !== null) pos = meta = sel;
+  sel = null;                                           // mientras cambia, el carrusel no responde
+  msg.hidden = true; principal.classList.add('cambiando');
   mostrar();
-  if(!quieto.matches) grid.animate([{opacity:0},{opacity:1}], 250);
 });
 
 /* Columna "titulo": SI = el banner ya trae su propio título, así que no se escribe el nombre. Vacía o NO = se escribe. */
@@ -193,28 +202,53 @@ function render({config, juegos}){
   // Primero los que tienen banner; dentro de cada grupo, por id
   todos = juegos.filter(j=>j.nombre||j.banner)
     .sort((a,b)=>(!!b.banner - !!a.banner) || (parseFloat(a.id)||0)-(parseFloat(b.id)||0));
-  mostrar();
+  // las dos categorías se arman una sola vez y quedan listas: cambiar no vuelve a cargar nada
+  armadas = {juegos:armarCartas('juegos'), paginas:armarCartas('paginas')};
+  return mostrar();
 }
 
-// Dibuja solo lo de la categoría elegida
-function mostrar(){
-  const list = todos.filter(j => catDe(j) === cat);
-  if(!list.length){ grid.innerHTML=''; msg.textContent=`Todavía no hay ${cat==='paginas'?'páginas':'juegos'}.`; msg.hidden=false; return }
-  msg.hidden = true;
-
-  lista = list;
-  grid.innerHTML = list.map((j,i)=>{
-    const lazy = `fetchpriority="${i>3?'low':'high'}"`;
+const principal = document.querySelector('main');
+let armadas = {}, turno = 0;
+function armarCartas(c){
+  const list = todos.filter(j => catDe(j) === c), caja = document.createElement('div');
+  caja.innerHTML = list.map((j,i)=>{
+    const prio = `fetchpriority="${i>3?'low':'high'}" decoding="sync"`;   // sync: la imagen aparece junto con su carta, nunca después
     const link = j.enlace ? safeLink(j.enlace) : '#';
     const soon = link==='#';
     return `<a data-i="${i}" class="game" ${soon?'role="button"':`href="${esc(link)}" target="_blank" rel="noopener"`} aria-label="${esc(j.nombre)}${soon?' (en desarrollo)':''}">
-      <div class="banner${j.banner?'':' vacio'}">${j.banner?`<img src="${esc(img(j.banner))}" alt="" ${lazy} decoding="async">`:''}</div>
-      ${j.logo?`<div class="cover"><img src="${esc(img(j.logo,300))}" alt="" ${lazy} decoding="async"></div>`:''}
+      <div class="banner${j.banner?'':' vacio'}">${j.banner?`<img src="${esc(img(j.banner))}" alt="" ${prio}>`:''}</div>
+      ${j.logo?`<div class="cover"><img src="${esc(img(j.logo,300))}" alt="" ${prio}></div>`:''}
       <span class="name${j.banner?' on-dark':''}" ${tituloPropio(j)?'hidden':''} data-bg="${j.banner?esc(img(j.banner,120)):''}">${esc(j.nombre)}</span>
     </a>`;
   }).join('');
-  grid.querySelectorAll('.banner img').forEach(im=>{ im.onerror=()=>{ im.parentNode.classList.add('vacio'); im.remove() } });
-  grid.querySelectorAll('.name[data-bg]').forEach(n=>{ if(n.dataset.bg) tintName(n) });
+  caja.querySelectorAll('.banner img').forEach(im=>{ im.onerror=()=>{ im.parentNode.classList.add('vacio'); im.remove() } });
+  caja.querySelectorAll('.name[data-bg]').forEach(n=>{ if(n.dataset.bg) tintName(n) });
+  return {list, els:[...caja.children]};
+}
+
+// Pone en pantalla la categoría elegida, recién cuando las imágenes que se van a ver están listas
+async function mostrar(){
+  const yo = ++turno, {list, els} = armadas[cat], n = els.length;
+  const centro = Math.min(n - 1, sel ?? guardado[cat] ?? (n > 2 ? 1 : 0));
+  const visibles = els.filter((_, i) => Math.abs(i - centro) < 3).flatMap(el => [...el.querySelectorAll('img')]);
+  const listas = Promise.all(visibles.map(im => im.decode().catch(()=>{})));   // una imagen rota no traba
+  await Promise.all([
+    Promise.race([listas, esperaMax(8000)]),
+    principal.classList.contains('cambiando') && esperaMax(170)                // deja terminar el desvanecido
+  ]);
+  if(yo !== turno) return;                              // mientras tanto se eligió otra categoría
+  const cambio = principal.classList.contains('cambiando');
+  if(sel === null && guardado[cat] != null) sel = pos = meta = guardado[cat];
+  lista = list;
+  grid.replaceChildren(...els);
+  msg.hidden = n > 0;
+  if(!n) msg.textContent = `Todavía no hay ${cat==='paginas'?'páginas':'juegos'}.`;
+  principal.classList.remove('cambiando');
+  if(cambio && !quieto.matches) els.forEach((el, i) => {   // entrada: del medio hacia los costados
+    const d = Math.abs(i - centro);
+    if(d < 3) el.animate([{opacity:0, translate:'0 28px'}, {translate:'0 0'}],
+      {duration:420, delay:d * 55, easing:'cubic-bezier(.2,.8,.2,1)', fill:'backwards'});
+  });
 }
 
 /* Detecta si el banner tiene transparencias y mide el brillo de la zona donde está el nombre (abajo a la derecha)
@@ -292,8 +326,7 @@ async function load(){
   try{ cached = JSON.parse(localStorage.getItem(CACHE_KEY)) }catch{}
   let primera = null;
   if(cached){
-    render(cached);
-    primera = Promise.race([precargar(cached), esperaMax(15000)]).then(abrir);
+    primera = Promise.race([Promise.all([render(cached), precargar(cached)]), esperaMax(15000)]).then(abrir);
   } else skeleton();
 
   // 2) Pedir ambas hojas en paralelo y actualizar
@@ -304,7 +337,7 @@ async function load(){
     if(!cached || str !== JSON.stringify(cached)){
       await primera;
       await Promise.race([precargar(data), esperaMax(15000)]);
-      render(data);
+      await render(data);
       try{ localStorage.setItem(CACHE_KEY, str) }catch{}
     }
   }catch(e){

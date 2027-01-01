@@ -346,4 +346,345 @@ function zoneLum(src){
         let opaco=true; for(let i=3;i<px.length;i+=4) if(px[i]<250){ opaco=false; break }
         const d=x.getImageData(Math.round(W*.3),Math.round(H*.78),Math.round(W*.7),Math.round(H*.22)).data;
         let sum=0;
-        for(let i=0;i<d.length;i+=4){ const a=d[i+3]/255;   // donde es transparente cuenta el f
+        for(let i=0;i<d.length;i+=4){ const a=d[i+3]/255;   // donde es transparente cuenta el fondo claro de la página
+          sum += a*(0.2126*d[i] + 0.7152*d[i+1] + 0.0722*d[i+2])/255 + (1-a)*.88 }
+        res({lum:sum/(d.length/4), opaco});
+      }catch{ res(null) }                     // el servidor no permite leer la imagen
+    };
+    im.onerror = ()=>res(null);
+    im.src = src;
+  });
+  lumCache.set(src,p); return p;
+}
+async function tintName(el){
+  const z = await zoneLum(el.dataset.bg);
+  if(!z) return;                              // no se pudo medir: queda blanco con sombra
+  el.classList.toggle('on-dark', z.lum < 0.55);
+  el.parentNode.querySelector('.banner').classList.toggle('opaco', z.opaco);
+}
+
+function skeleton(n=4){
+  grid.innerHTML = Array.from({length:n},()=>'<div class="game"><div class="banner vacio"></div></div>').join('');
+}
+
+/* Pantalla de carga: se ve el logo hasta que estén logo, banners y portadas de las dos categorías */
+const carga = document.getElementById('carga'), LOGO_KEY = 'juegos-logo-v1', desde = performance.now();
+function logoCarga(url){
+  const i = carga.querySelector('img'); if(!url || i.src === url) return;
+  i.onload = () => i.hidden = false; i.src = url;
+  try{ localStorage.setItem(LOGO_KEY, url) }catch{}
+}
+try{ logoCarga(localStorage.getItem(LOGO_KEY)) }catch{}
+function abrir(){ setTimeout(() => carga.classList.add('fuera'), Math.max(0, 900 - (performance.now()-desde))) }
+function precargar({config, juegos}){
+  const cfg = Object.fromEntries(config.map(r=>[r.clave, r.valor]));
+  logoCarga(cfg.logo_url && img(cfg.logo_url));
+  const urls = [cfg.logo_url && img(cfg.logo_url),
+    ...juegos.flatMap(j=>[j.banner && img(j.banner), j.logo && img(j.logo,300)])].filter(Boolean);
+  const tareas = urls.map(u => new Promise(ok => {
+    const im = new Image();
+    im.onload = () => (im.decode ? im.decode() : Promise.resolve()).then(ok, ok);
+    im.onerror = ok;                        // una imagen rota no traba la carga
+    im.src = u;
+  }));
+  // copias chicas: de ahí sale el color del nombre
+  juegos.forEach(j => j.banner && tareas.push(zoneLum(img(j.banner,120))));
+  if(document.fonts) tareas.push(document.fonts.load('800 20px Rubik').catch(()=>{}));
+  return Promise.all(tareas);
+}
+/* tope de seguridad: con internet muy lento la página se abre igual */
+const esperaMax = ms => new Promise(ok => setTimeout(ok, ms));
+
+async function load(){
+  // 1) Si hay caché, cargar sus imágenes y abrir
+  let cached=null;
+  try{ cached = JSON.parse(localStorage.getItem(CACHE_KEY)) }catch{}
+  let primera = null;
+  if(cached){
+    primera = Promise.race([Promise.all([render(cached), precargar(cached)]), esperaMax(15000)]).then(abrir);
+  } else skeleton();
+
+  // 2) Pedir ambas hojas en paralelo y actualizar
+  try{
+    const [config, juegos] = await Promise.all([fetchSheet('Config'), fetchSheet('Juegos')]);
+    const data = { config, juegos };
+    const str = JSON.stringify(data);
+    if(!cached || str !== JSON.stringify(cached)){
+      await primera;
+      await Promise.race([precargar(data), esperaMax(15000)]);
+      await render(data);
+      try{ localStorage.setItem(CACHE_KEY, str) }catch{}
+    }
+  }catch(e){
+    console.error('Error cargando Google Sheets', e);
+    if(!cached){ grid.innerHTML=''; msg.textContent='No se pudieron cargar los juegos ('+(e.message||e)+').'; msg.hidden=false }
+  }
+  await primera; abrir();
+}
+
+/* Carrusel: un juego principal en el medio, los demás más chicos a los costados */
+const prev = document.getElementById('prev'), next = document.getElementById('next'), bar = document.getElementById('bar');
+let sel = null;
+
+/* ===== Fondo de ondas =====
+   Cintas translúcidas que ondulan despacio, con el borde iluminado y partículas flotando alrededor. */
+const VELOCIDAD = 1;                                    // más alto = ondas más rápidas
+const lienzoO = document.getElementById('ondas'), ox = lienzoO.getContext('2d');
+// los tres números del color tienen que ser iguales: así el gris no se tiñe
+//  altura  alto de ola  largo  velocidad  fase  ancho de cinta  color (RGB)    fuerza  brillo del borde
+const cintas = [
+  [.50, .13, 3.1,  .16, 0.0, .34, '134,134,134', .34, .35],
+  [.60, .11, 4.0, -.13, 1.9, .30, '255,255,255', .55, .75],
+  [.56, .15, 2.6,  .11, 3.7, .26, '110,110,110', .30, .45],
+  [.68, .10, 4.7,  .19, 5.1, .24, '255,255,255', .60, .95],
+  [.76, .09, 3.5, -.15, 2.6, .28, '146,146,146', .36, .60]
+];
+const CAPAS = 12, TRAMOS = 56;                          // suavidad del degradé y de la curva
+const azar = (a, b) => a + Math.random() * (b - a);
+const particulas = Array.from({length:55}, () => ({
+  x:azar(0,1), y:azar(-.26,.24), tam:Math.random() < .15 ? azar(7,13) : azar(1.6,4.5),
+  vx:azar(.004,.016), fase:azar(0,6.28), pulso:azar(.4,1.1), luz:azar(.45,1)
+}));
+const brillo = document.createElement('canvas'); brillo.width = brillo.height = 32;
+{ const b = brillo.getContext('2d'), g = b.createRadialGradient(16,16,0,16,16,16);
+  g.addColorStop(0,'#fff'); g.addColorStop(.35,'#ffffffd0'); g.addColorStop(1,'#fff0');
+  b.fillStyle = g; b.fillRect(0,0,32,32) }
+let bordes = [], ultimoDibujo = 0, estirar = 1;          // estirar: olas más largas en pantallas angostas
+const ola = (c, u, t) => c[0] + c[1] * (.62 * Math.sin(u * c[2] * estirar + t * c[3] * 2 + c[4]) + .38 * Math.sin(u * c[2] * 1.7 * estirar - t * c[3] * 1.3 + c[4] * 2.3));
+function pintarOndas(ms){
+  const t = ms / 1000 * VELOCIDAD, W = lienzoO.width, H = lienzoO.height;
+  ox.clearRect(0,0,W,H);
+  cintas.forEach((c, n) => {
+    const arriba = [], alto = [];
+    for(let i = 0; i <= TRAMOS; i++){
+      const u = i / TRAMOS;
+      arriba.push(ola(c, u, t) * H);
+      alto.push(c[5] * H * (.12 + .88 * (.5 + .5 * Math.sin(u * 3.3 + t * c[3] * 1.6 + c[4] * 1.4))));   // la cinta se afina y se ensancha, como si girara
+    }
+    const X = i => i / TRAMOS * W;
+    ox.fillStyle = `rgba(${c[6]},${c[7] / CAPAS})`;
+    for(let k = 1; k <= CAPAS; k++){                    // más densa junto al borde, se desvanece hacia abajo
+      ox.beginPath(); ox.moveTo(0, arriba[0]);
+      for(let i = 1; i <= TRAMOS; i++) ox.lineTo(X(i), arriba[i]);
+      for(let i = TRAMOS; i >= 0; i--) ox.lineTo(X(i), arriba[i] + alto[i] * k / CAPAS);
+      ox.fill();
+    }
+    ox.beginPath(); ox.moveTo(0, arriba[0]);
+    for(let i = 1; i <= TRAMOS; i++) ox.lineTo(X(i), arriba[i]);
+    ox.strokeStyle = bordes[n]; ox.lineWidth = 1.3; ox.stroke();
+  });
+  const esc = W / innerWidth;
+  for(const p of particulas){
+    const x = (p.x + t * p.vx) % 1;
+    const y = ola(cintas[3], x, t) + p.y + .02 * Math.sin(t * p.pulso + p.fase);   // acompañan a la onda
+    const orilla = Math.min(1, x * 10, (1 - x) * 10);   // aparecen y se van sin saltos
+    ox.globalAlpha = p.luz * orilla * (.35 + .65 * (.5 + .5 * Math.sin(t * p.pulso * 1.4 + p.fase))) * (p.tam > 6 ? .5 : 1);
+    const d = p.tam * 2 * esc; ox.drawImage(brillo, x * W - d / 2, y * H - d / 2, d, d);
+  }
+  ox.globalAlpha = 1;
+}
+function medir(){
+  const e = Math.min(1, 1200 / innerWidth);             // en monitores grandes se dibuja más chico y se estira
+  lienzoO.width = Math.ceil(innerWidth * e); lienzoO.height = Math.ceil(innerHeight * e);
+  estirar = Math.min(1, .4 + .4 * innerWidth / innerHeight);
+  bordes = cintas.map((c, n) => {
+    const g = ox.createLinearGradient(0,0,lienzoO.width,0), m = .3 + n * .1;
+    g.addColorStop(0,'rgba(255,255,255,.08)'); g.addColorStop(m,`rgba(255,255,255,${c[8]})`); g.addColorStop(1,'rgba(255,255,255,.12)');
+    return g;
+  });
+  pintarOndas(performance.now());
+}
+function latido(t){
+  requestAnimationFrame(latido);
+  if(quieto.matches || t - ultimoDibujo < 15) return;   // tope de ~60 cuadros por segundo
+  ultimoDibujo = t; pintarOndas(t);
+}
+/* Banner del medio, borroso, detrás de las ondas. Se dibuja una sola vez en chiquito; después solo se funde y se desliza. */
+const capas = document.querySelectorAll('#fondo canvas'); let capa = 0, actual = '', tFondo = 0;
+function fondo(el){
+  const im = el?.querySelector('.banner img'), src = im?.src || '';
+  if(src === actual) return;
+  actual = src; clearTimeout(tFondo);
+  tFondo = setTimeout(async () => {                     // pasando rápido no se dibuja cada uno
+    if(src) await im.decode().catch(() => {});
+    if(actual !== src) return;
+    capas[capa].classList.remove('on');
+    if(!src || !im.naturalWidth) return;                // sin banner: queda el gris solo
+    capa = 1 - capa;
+    const c = capas[capa], x = c.getContext('2d'), v = innerWidth / innerHeight;
+    c.width = Math.round(150 * Math.min(1, v)); c.height = Math.round(150 / Math.max(1, v));
+    const W = c.width, H = c.height, e = Math.max(W / im.naturalWidth, H / im.naturalHeight) * 1.08;
+    const poner = (k, borroso) => { const w = im.naturalWidth * e * k, h = im.naturalHeight * e * k;
+      x.filter = `blur(${borroso}px) saturate(1.15)`; x.drawImage(im, (W - w) / 2, H / 2 - h * .45, w, h) };
+    poner(1, 2.5);
+    x.globalCompositeOperation = 'destination-over'; poner(1.8, 9);   // rellena lo transparente con sus propios colores
+    c.classList.add('on');
+  }, 90);
+}
+/* pos: dónde está el carrusel (puede ser 1.37) · meta: hacia dónde va · sel: el juego del medio */
+let arrastrando = false, rodando = false, finRueda = 0;
+let pos = 0, vel = 0, meta = 0, raf = 0, t0 = 0, ancho = 0, cartas = [];
+const quieto = matchMedia('(prefers-reduced-motion: reduce)');
+const limitar = (v, max = cartas.length - 1) => Math.max(0, Math.min(max, v));
+const paso = () => (ancho ||= grid.firstElementChild?.offsetWidth || 0) * .92 || 276;
+function pintar(){
+  const p = paso();
+  cartas.forEach((c, i) => {
+    const o = i - pos, d = Math.abs(o), fuera = d >= 3;
+    if(fuera !== c.fuera){ c.fuera = fuera; c.el.style.visibility = fuera ? 'hidden' : '' }
+    if(fuera) return;                                   // lo que no se ve no se calcula
+    const x = Math.sign(o) * (d <= 1 ? d : 1 + (d - 1) * .76) * p;
+    const s = d <= 1 ? 1 - .24 * d : Math.max(.62, .76 - .14 * (d - 1));
+    const e = c.el.style, txt = Math.max(0, 1 - d * 1.6);
+    e.transform = `translate3d(${x.toFixed(2)}px,0,0) scale(${s.toFixed(4)})`;
+    e.zIndex = 100 - Math.round(d * 10);
+    e.opacity = Math.min(1, 3 - d);
+    e.pointerEvents = d > 2.4 ? 'none' : '';
+    if(c.img) c.img.style.opacity = 1 - .42 * Math.min(1, d);
+    if(txt !== c.txt){ c.txt = txt; for(const t of c.textos) t.style.opacity = txt }
+  });
+}
+// resorte sin rebote (solución exacta: se siente igual a 60, 144 o 240 Hz)
+const FUERZA = 22;
+function cuadro(t){
+  const dt = Math.max(0, Math.min(.05, (t - t0) / 1000)); t0 = t;
+  const x = pos - meta, b = vel + FUERZA * x, e = Math.exp(-FUERZA * dt);
+  pos = meta + (x + b * dt) * e; vel = (vel - FUERZA * b * dt) * e;
+  if(Math.abs(meta - pos) < .001 && Math.abs(vel) < .01){ pos = meta; vel = 0; raf = 0 }
+  else raf = requestAnimationFrame(cuadro);
+  if(rodando) seguir();
+  pintar();
+}
+function parar(){ cancelAnimationFrame(raf); raf = 0 }
+function animar(){
+  if(quieto.matches){ parar(); pos = meta; vel = 0; if(rodando) seguir(); return pintar() }
+  if(!raf){ t0 = performance.now(); raf = requestAnimationFrame(cuadro) }
+}
+// el juego que está pasando por el medio es el seleccionado
+function seguir(){ const s = limitar(Math.round(pos)); if(s !== sel){ sel = s; marcar() } }
+function marcar(){
+  const n = cartas.length; if(!n || sel === null) return;
+  cartas.forEach((c, i) => { c.el.tabIndex = i === sel ? 0 : -1; c.el.classList.toggle('main', i === sel); bar.children[i].classList.toggle('on', i === sel) });
+  prev.disabled = sel <= 0; next.disabled = sel >= n - 1;
+  fondo(cartas[sel].el);
+}
+function sync(){
+  cartas = [...grid.children].map(el => ({el, img:el.querySelector('.banner img'), textos:el.querySelectorAll('.name,.cover')}));
+  const n = cartas.length, real = !!grid.querySelector('[data-i]');
+  prev.hidden = next.hidden = bar.hidden = !real || n < 2;
+  if(!n){ sel = null; fondo(null); return }
+  ancho = 0;
+  if(real){
+    if(sel === null) sel = pos = meta = n > 2 ? 1 : 0;
+    sel = limitar(sel); meta = limitar(meta);
+    bar.replaceChildren(...cartas.map((_, i) => { const d = document.createElement('i'); d.onclick = () => ir(i); return d }));
+    marcar();
+  } else pos = meta = Math.min(1, n - 1);
+  pintar(); animar();
+}
+function ir(i){
+  if(sel === null) return;
+  clearTimeout(finRueda); rodando = false;
+  sel = meta = limitar(i); marcar(); animar();
+}
+addEventListener('resize', () => { ancho = 0; pintar(); medir() });
+prev.onclick = () => ir(sel - 1); next.onclick = () => ir(sel + 1);
+new MutationObserver(sync).observe(grid, {childList:true});
+// tocar uno del costado lo trae al medio; recién el del medio abre el juego
+grid.addEventListener('click', e => {
+  if(arrastro && e.detail){ arrastro = false; e.preventDefault(); e.stopImmediatePropagation(); return }
+  const g = e.target.closest('.game[data-i]'); if(!g) return;
+  const i = +g.dataset.i;
+  if(i !== sel){ e.preventDefault(); e.stopImmediatePropagation(); ir(i); }
+}, true);
+addEventListener('keydown', e => {
+  if(e.key === 'Enter' && e.target.matches?.('.game:not([href])')) return e.target.click();
+  if(sel === null || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+  e.preventDefault(); ir(sel + (e.key === 'ArrowLeft' ? -1 : 1));
+  cartas[sel].el.focus({preventScroll:true});
+});
+
+/* Ruedita: cada muesca suma al destino y el carrusel lo persigue sin cortes.
+   Cuanto más rápido se gira, más juegos avanza por muesca. */
+const RUEDA_MAX = 2;                                    // juegos por muesca girando a fondo
+let ultimo = 0, racha = 0, inicio = 0;
+grid.addEventListener('wheel', e => {
+  if(e.ctrlKey || arrastrando || sel === null) return;  // ctrl + rueda sigue siendo zoom
+  const horiz = Math.abs(e.deltaX) > Math.abs(e.deltaY);
+  const d = horiz ? e.deltaX : e.deltaY, dir = Math.sign(d); if(!dir) return;
+  const pausa = e.timeStamp - ultimo, max = cartas.length - 1;
+  if(dir < 0 ? meta <= 0 : meta >= max){                // en la punta, la página recupera la rueda
+    if(pausa < 250){ e.preventDefault(); ultimo = e.timeStamp }
+    return;
+  }
+  e.preventDefault(); ultimo = e.timeStamp;
+  if(!rodando){ rodando = true; inicio = meta; racha = 0 }
+  if((meta - pos) * dir < 0) { meta = Math.round(pos); inicio = meta; racha = 0 }   // cambio de sentido: responde al toque
+  const wd = Math.abs(horiz ? e.wheelDeltaX : e.wheelDeltaY) || 0;
+  if(e.deltaMode || (wd && wd % 120 === 0)){            // mouse con muescas
+    racha = pausa < 90 ? racha + 1 : 0;
+    const muescas = Math.max(1, Math.min(3, wd / 120));
+    meta = Math.round(meta) + dir * Math.round(muescas * Math.min(RUEDA_MAX, 1 + racha * .15));
+  } else meta += d / 110;                               // touchpad o rueda libre: sigue el dedo
+  meta = limitar(meta);
+  clearTimeout(finRueda);
+  finRueda = setTimeout(() => {                         // al frenar, encaja en un juego
+    let m = Math.round(meta);
+    if(m === inicio && Math.abs(meta - inicio) >= .04) m += Math.sign(meta - inicio);
+    ir(m);
+  }, 110);
+  animar();
+}, {passive:false});
+
+// arrastre: las portadas siguen el dedo (o el mouse) en tiempo real
+let g0 = null, arrastro = false;
+grid.addEventListener('pointerdown', e => {
+  if(e.button || sel === null) return;
+  arrastro = false;
+  g0 = {id:e.pointerId, x:e.clientX, pos, i:sel, ux:e.clientX, ut:e.timeStamp, v:0};
+});
+grid.addEventListener('pointermove', e => {
+  if(!g0 || e.pointerId !== g0.id) return;
+  const dx = e.clientX - g0.x;
+  if(!arrastro){
+    if(Math.abs(dx) < 4) return;
+    clearTimeout(finRueda); rodando = false;
+    arrastro = arrastrando = true; parar(); g0.x = e.clientX; g0.pos = pos;
+    grid.setPointerCapture(e.pointerId); grid.classList.add('drag');
+    return;
+  }
+  const max = cartas.length - 1;
+  let p = g0.pos - dx * 1.5 / paso();
+  if(p < 0) p *= .3; else if(p > max) p = max + (p - max) * .3;   // resistencia en los extremos
+  pos = p;
+  const dt = e.timeStamp - g0.ut;
+  if(dt > 0){ g0.v = -(e.clientX - g0.ux) * 1.5 / paso() / dt * 1000; g0.ux = e.clientX; g0.ut = e.timeStamp }
+  pintar(); seguir();
+});
+function soltar(e){
+  if(!g0 || e.pointerId !== g0.id) return;
+  const g = g0; g0 = null; arrastrando = false; grid.classList.remove('drag');
+  if(!arrastro) return animar();
+  vel = e.timeStamp - g.ut > 80 ? 0 : Math.max(-8, Math.min(8, g.v));
+  let m = Math.round(pos + vel * .18);                  // un envión avanza más
+  if(m === g.i && Math.abs(pos - g.i) > .12) m += Math.sign(pos - g.i);
+  ir(m);
+}
+addEventListener('pointerup', soltar); addEventListener('pointercancel', soltar);
+grid.addEventListener('dragstart', e => e.preventDefault());
+
+/* Tocar el juego del medio abre su enlace (es un link normal); si todavía no tiene, avisa */
+const aviso = document.getElementById('aviso'); let tAviso = 0;
+grid.addEventListener('click', e => {
+  const g = e.target.closest('.game[data-i]'); if(!g || g.href) return;
+  aviso.textContent = `🚧 ${lista[g.dataset.i].nombre || 'Este juego'} está en desarrollo`;
+  aviso.classList.add('on'); clearTimeout(tAviso); tAviso = setTimeout(() => aviso.classList.remove('on'), 2200);
+});
+
+medir();
+requestAnimationFrame(latido);
+load();
+}
+</script>
+</body>
+</html>
